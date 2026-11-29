@@ -56,55 +56,46 @@ def require_explicit_battery_scope(scope_key: str) -> str:
 
 class ReceiptState(str, Enum):
     PREPARED = "PREPARED"
-    SOURCE_COMMITTED = "SOURCE_COMMITTED"
     DB_COMMITTED = "DB_COMMITTED"
     VERIFIED = "VERIFIED"
-    ABORTED = "ABORTED"
     QUARANTINED = "QUARANTINED"
 
 
 @dataclass(frozen=True)
 class ReceiptEvidence:
-    intent_and_envelope_persisted: bool = False
-    source_commit_verified: bool = False
+    prepared_evidence_persisted: bool = False
     db_marker_and_mirror_atomic_verified: bool = False
     all_dependencies_verified: bool = False
-    explicit_cancel_requested: bool = False
-    source_commit_absence_verified: bool = False
     anomaly_evidence_ref: str | None = None
 
 
 class ReceiptTransitionGuard:
-    """Validate v0.8.3 Receipt ordering without performing persistence."""
+    """Validate only the v0.8.3 Receipt states; performs no persistence.
+
+    This is a pure contract guard. Runtime Receipt/Writer Authority, Journal,
+    DB Marker/Mirror persistence and operational DB writes remain outside it.
+    """
 
     @staticmethod
     def validate(current: ReceiptState | None, target: ReceiptState, evidence: ReceiptEvidence) -> None:
         if target is ReceiptState.QUARANTINED:
             if not evidence.anomaly_evidence_ref:
                 raise IntegrationContractError("QUARANTINED requires an anomaly evidence reference")
-            if current in (ReceiptState.VERIFIED, ReceiptState.ABORTED, ReceiptState.QUARANTINED):
+            if current in (ReceiptState.VERIFIED, ReceiptState.QUARANTINED):
                 raise IntegrationContractError("terminal Receipt state cannot be changed")
             return
 
         if current is None and target is ReceiptState.PREPARED:
-            if not evidence.intent_and_envelope_persisted:
-                raise IntegrationContractError("PREPARED requires persisted Intent and Receipt Envelope evidence")
+            if not evidence.prepared_evidence_persisted:
+                raise IntegrationContractError("PREPARED requires persisted preparation evidence")
             return
-        if current is ReceiptState.PREPARED and target is ReceiptState.SOURCE_COMMITTED:
-            if not evidence.source_commit_verified:
-                raise IntegrationContractError("SOURCE_COMMITTED requires verified Source Commit evidence")
-            return
-        if current is ReceiptState.SOURCE_COMMITTED and target is ReceiptState.DB_COMMITTED:
+        if current is ReceiptState.PREPARED and target is ReceiptState.DB_COMMITTED:
             if not evidence.db_marker_and_mirror_atomic_verified:
                 raise IntegrationContractError("DB_COMMITTED requires atomic DB Marker/Mirror verification")
             return
         if current is ReceiptState.DB_COMMITTED and target is ReceiptState.VERIFIED:
             if not evidence.all_dependencies_verified:
                 raise IntegrationContractError("VERIFIED requires all dependency read-back checks")
-            return
-        if current is ReceiptState.PREPARED and target is ReceiptState.ABORTED:
-            if not (evidence.explicit_cancel_requested and evidence.source_commit_absence_verified):
-                raise IntegrationContractError("ABORTED requires explicit cancel and verified absence of Source Commit")
             return
         raise IntegrationContractError(f"illegal Receipt transition: {current!s} -> {target.value}")
 
