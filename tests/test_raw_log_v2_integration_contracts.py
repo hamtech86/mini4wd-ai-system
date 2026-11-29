@@ -41,24 +41,19 @@ def test_scope_is_never_inferred_or_created(scope):
         require_explicit_battery_scope(scope)
 
 
-def test_receipt_requires_persisted_intent_before_prepared():
+def test_receipt_requires_preparation_evidence_before_prepared():
     with pytest.raises(IntegrationContractError):
         ReceiptTransitionGuard.validate(None, ReceiptState.PREPARED, ReceiptEvidence())
     ReceiptTransitionGuard.validate(
         None,
         ReceiptState.PREPARED,
-        ReceiptEvidence(intent_and_envelope_persisted=True),
+        ReceiptEvidence(prepared_evidence_persisted=True),
     )
 
 
-def test_receipt_requires_exact_order_and_evidence_for_each_transition():
+def test_receipt_requires_exact_v083_order_and_evidence():
     ReceiptTransitionGuard.validate(
         ReceiptState.PREPARED,
-        ReceiptState.SOURCE_COMMITTED,
-        ReceiptEvidence(source_commit_verified=True),
-    )
-    ReceiptTransitionGuard.validate(
-        ReceiptState.SOURCE_COMMITTED,
         ReceiptState.DB_COMMITTED,
         ReceiptEvidence(db_marker_and_mirror_atomic_verified=True),
     )
@@ -70,26 +65,9 @@ def test_receipt_requires_exact_order_and_evidence_for_each_transition():
     with pytest.raises(IntegrationContractError):
         ReceiptTransitionGuard.validate(
             ReceiptState.PREPARED,
-            ReceiptState.DB_COMMITTED,
-            ReceiptEvidence(db_marker_and_mirror_atomic_verified=True),
+            ReceiptState.VERIFIED,
+            ReceiptEvidence(all_dependencies_verified=True),
         )
-
-
-def test_abort_requires_explicit_cancel_and_proof_source_commit_absent():
-    with pytest.raises(IntegrationContractError):
-        ReceiptTransitionGuard.validate(
-            ReceiptState.PREPARED,
-            ReceiptState.ABORTED,
-            ReceiptEvidence(explicit_cancel_requested=True),
-        )
-    ReceiptTransitionGuard.validate(
-        ReceiptState.PREPARED,
-        ReceiptState.ABORTED,
-        ReceiptEvidence(
-            explicit_cancel_requested=True,
-            source_commit_absence_verified=True,
-        ),
-    )
 
 
 def test_quarantine_requires_evidence_and_is_terminal():
@@ -104,7 +82,13 @@ def test_quarantine_requires_evidence_and_is_terminal():
         ReceiptTransitionGuard.validate(
             ReceiptState.QUARANTINED,
             ReceiptState.PREPARED,
-            ReceiptEvidence(intent_and_envelope_persisted=True),
+            ReceiptEvidence(prepared_evidence_persisted=True),
+        )
+    with pytest.raises(IntegrationContractError):
+        ReceiptTransitionGuard.validate(
+            ReceiptState.VERIFIED,
+            ReceiptState.QUARANTINED,
+            ReceiptEvidence(anomaly_evidence_ref="fixture:anomaly"),
         )
 
 
