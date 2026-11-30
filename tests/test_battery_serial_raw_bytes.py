@@ -52,3 +52,16 @@ def test_read_raw_chunks_returns_empty_when_disconnected():
     transport = BatterySerial()
 
     assert transport.read_raw_chunks() == []
+
+
+
+def test_iter_raw_chunks_yields_one_read_at_a_time_without_batch_collection():
+    chunks = [b"first\r\n", b"second\xff\n"]
+    transport = connected_transport(chunks)
+
+    iterator = transport.iter_raw_chunks()
+
+    assert next(iterator) == chunks[0]
+    assert transport.serial.chunks == [chunks[1]]
+    assert next(iterator) == chunks[1]
+    assert transport.serial.chunks == []
