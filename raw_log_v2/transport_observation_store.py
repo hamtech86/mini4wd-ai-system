@@ -72,7 +72,10 @@ class TransportObservationWriter:
             if self._pending is None:
                 raise TransportObservationError("there is no pending event to retry")
             event, raw_bytes = self._pending
-            return self._persist(event, raw_bytes)
+            receipt = self._persist(event, raw_bytes)
+            if event["event_type"] == "STREAM_CLOSED":
+                self._closed = True
+            return receipt
 
     def _append(self, event_type: EventType, *, raw_bytes: bytes | None = None,
                 reason: str | None = None) -> TransportObservationReceipt:
@@ -136,6 +139,16 @@ def read_transport_stream(store: ImmutableObjectStore, stream_id: str) -> Transp
         except (UnicodeDecodeError, json.JSONDecodeError):
             continue
         if isinstance(event, dict) and event.get("kind")==_EVENT_KIND and event.get("stream_id")==stream_id:
+            ordinal = event.get("ordinal")
+            if not isinstance(ordinal, int) or isinstance(ordinal, bool) or ordinal < 0:
+                raise TransportObservationError("invalid event ordinal in persisted stream")
+            if event.get("event_type") == "BYTES_RECEIVED":
+                payload_hash = event.get("payload_hash")
+                if not isinstance(payload_hash, str):
+                    raise TransportObservationError("received event has no payload hash")
+                payload = store.get_bytes(payload_hash)
+                if len(payload) != event.get("byte_length"):
+                    raise TransportObservationError("received event payload length mismatch")
             event=dict(event)
             event["event_locator"]=object_hash
             events.append(event)
