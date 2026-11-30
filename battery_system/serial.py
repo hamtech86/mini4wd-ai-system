@@ -60,19 +60,35 @@ class BatterySerial:
         return self.send("STARTALL" if channel is None else f"START{int(channel)}")
     def stop(self, channel=None):
         return self.send("STOPALL" if channel is None else f"STOP{int(channel)}")
-    def read_lines(self):
+
+    def read_raw_chunks(self):
+        """Return exact bytes from each serial.readline() call, without decoding.
+
+        A returned chunk is only an observation of the transport read result.
+        It is not declared to be a Capture, RawLog payload, sample, sequence,
+        or Measurement boundary. Callers must not infer those meanings here.
+        """
         if not self.connected or not self.serial:
             return []
-        lines = []
+        chunks = []
         while self.serial.in_waiting:
             raw = self.serial.readline()
-            # Keep the received line terminator and surrounding bytes in
-            # the host-side capture. The UI parser may strip a working copy,
-            # while Anonymous Mode stores the original decoded line sequence.
+            if raw:
+                if not isinstance(raw, bytes):
+                    raise TypeError("serial.readline() must return bytes")
+                chunks.append(raw)
+        return chunks
+
+    def read_lines(self):
+        # Preserve the legacy parser-facing API and its filtering/decoding
+        # behavior while exposing the original bytes through read_raw_chunks().
+        lines = []
+        for raw in self.read_raw_chunks():
             text = raw.decode("utf-8", errors="replace")
             if text.strip():
                 lines.append(text)
         return lines
+
     @staticmethod
     def parse_data(line):
         if not line.startswith("DATA,"):
