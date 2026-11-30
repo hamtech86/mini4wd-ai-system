@@ -1,0 +1,149 @@
+"""Append-only serial transport observations in the existing G2 object store."""
+from __future__ import annotations
+import json
+import threading
+import uuid
+from dataclasses import dataclass
+from typing import Literal
+from raw_log_v2.immutable_object_store import ImmutableObjectStore, StoredObject
+
+_EVENT_KIND = "mini4wd.transport-observation.v1"
+EventType = Literal["STREAM_OPENED", "BYTES_RECEIVED", "GAP", "INTERRUPTED", "STREAM_CLOSED"]
+
+class TransportObservationError(RuntimeError):
+    """Base transport observation error."""
+
+class PendingObservationError(TransportObservationError):
+    """An event is unacknowledged; retry it before submitting later events."""
+    def __init__(self, message: str, writer: "TransportObservationWriter") -> None:
+        super().__init__(message)
+        self.writer = writer
+
+@dataclass(frozen=True)
+class TransportObservationReceipt:
+    stream_id: str
+    observation_id: str
+    ordinal: int
+    event_type: EventType
+    event_locator: str
+    payload_hash: str | None
+    byte_length: int | None
+    payload_locator: str | None
+
+@dataclass(frozen=True)
+class TransportStreamSnapshot:
+    stream_id: str
+    events: tuple[dict, ...]
+    missing_ordinals: tuple[int, ...]
+    closed: bool
+    @property
+    def complete(self) -> bool:
+        return self.closed and not self.missing_ordinals
+
+class TransportObservationWriter:
+    """Single writer per serial-reader lifetime; restart always opens a new stream."""
+    def __init__(self, store: ImmutableObjectStore) -> None:
+        self._store = store
+        self.stream_id = str(uuid.uuid4())
+        self._next_ordinal = 0
+        self._pending: tuple[dict, bytes | None] | None = None
+        self._closed = False
+        self._lock = threading.RLock()
+        self._append("STREAM_OPENED")
+
+    def record_bytes(self, raw_bytes: bytes) -> TransportObservationReceipt:
+        if not isinstance(raw_bytes, bytes):
+            raise TypeError("raw_bytes must be immutable bytes")
+        return self._append("BYTES_RECEIVED", raw_bytes=raw_bytes)
+
+    def record_gap(self, reason: str) -> TransportObservationReceipt:
+        return self._append("GAP", reason=reason)
+
+    def record_interruption(self, reason: str) -> TransportObservationReceipt:
+        return self._append("INTERRUPTED", reason=reason)
+
+    def close(self) -> TransportObservationReceipt:
+        receipt = self._append("STREAM_CLOSED")
+        self._closed = True
+        return receipt
+
+    def retry_pending(self) -> TransportObservationReceipt:
+        with self._lock:
+            if self._pending is None:
+                raise TransportObservationError("there is no pending event to retry")
+            event, raw_bytes = self._pending
+            return self._persist(event, raw_bytes)
+
+    def _append(self, event_type: EventType, *, raw_bytes: bytes | None = None,
+                reason: str | None = None) -> TransportObservationReceipt:
+        with self._lock:
+            if self._closed:
+                raise TransportObservationError("transport stream is already closed")
+            if self._pending is not None:
+                raise PendingObservationError("previous event is unacknowledged; retry_pending() first", self)
+            if event_type in ("GAP", "INTERRUPTED") and (not isinstance(reason, str) or not reason.strip()):
+                raise ValueError("gap/interruption reason is required")
+            if event_type == "BYTES_RECEIVED" and raw_bytes is None:
+                raise ValueError("BYTES_RECEIVED requires raw bytes")
+            event = {
+                "kind": _EVENT_KIND, "stream_id": self.stream_id,
+                "observation_id": str(uuid.uuid4()), "ordinal": self._next_ordinal,
+                "event_type": event_type,
+            }
+            if raw_bytes is not None:
+                digest = self._store.digest(raw_bytes)
+                event.update(payload_hash=digest, byte_length=len(raw_bytes), payload_locator=digest)
+            if reason is not None:
+                event["reason"] = reason
+            self._pending = (event, raw_bytes)
+            return self._persist(event, raw_bytes)
+
+    def _persist(self, event: dict, raw_bytes: bytes | None) -> TransportObservationReceipt:
+        try:
+            payload_receipt: StoredObject | None = None
+            if raw_bytes is not None:
+                payload_receipt = self._store.put_bytes(raw_bytes)
+                if payload_receipt.content_hash != event["payload_hash"] or payload_receipt.byte_length != event["byte_length"]:
+                    raise TransportObservationError("payload object receipt mismatch")
+            envelope = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+            event_receipt = self._store.put_bytes(envelope)
+            if self._store.get_bytes(event_receipt.content_hash) != envelope:
+                raise TransportObservationError("event envelope read-back mismatch")
+        except Exception as exc:
+            raise PendingObservationError(
+                f"event ordinal {event['ordinal']} is unacknowledged; retry the same event: {exc}", self
+            ) from exc
+        self._pending = None
+        self._next_ordinal += 1
+        return TransportObservationReceipt(
+            stream_id=event["stream_id"], observation_id=event["observation_id"],
+            ordinal=event["ordinal"], event_type=event["event_type"],
+            event_locator=event_receipt.content_hash,
+            payload_hash=event.get("payload_hash"), byte_length=event.get("byte_length"),
+            payload_locator=event.get("payload_locator"),
+        )
+
+def read_transport_stream(store: ImmutableObjectStore, stream_id: str) -> TransportStreamSnapshot:
+    """Reconstruct event order from immutable envelopes; do not infer Capture semantics."""
+    try:
+        uuid.UUID(stream_id)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("stream_id must be a UUID") from exc
+    events=[]
+    for object_hash in store.iter_content_hashes():
+        try:
+            event=json.loads(store.get_bytes(object_hash).decode("ascii"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if isinstance(event, dict) and event.get("kind")==_EVENT_KIND and event.get("stream_id")==stream_id:
+            event=dict(event)
+            event["event_locator"]=object_hash
+            events.append(event)
+    events.sort(key=lambda item:item["ordinal"])
+    ordinals=[item["ordinal"] for item in events]
+    if len(ordinals)!=len(set(ordinals)):
+        raise TransportObservationError("duplicate ordinal detected in persisted stream")
+    expected=set(range(max(ordinals)+1)) if ordinals else set()
+    missing=tuple(sorted(expected-set(ordinals)))
+    closed=bool(events and events[-1]["event_type"]=="STREAM_CLOSED")
+    return TransportStreamSnapshot(stream_id,tuple(events),missing,closed)

@@ -11,7 +11,6 @@ from PyQt5.QtCore import QTimer
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox, QLabel, QPushButton, QComboBox, QTabWidget, QMessageBox
 from battery_system.serial import BatterySerial
 from raw_log_library import RawLog, RawLogLibrary
-from raw_log_v2.transport_observation import observe_transport_chunk
 from ui.battery_database_ui import BatteryDatabaseDialog
 from database.path_resolver import connect_database, resolve_database_path
 
@@ -337,27 +336,10 @@ class BatteryTab(QWidget):
         for ch in targets:
             self._status(ch, "STOPPING")
 
-    def _iter_parser_lines(self):
-        """Expose real serial bytes to the Producer without inventing framing.
-
-        BatterySerial's iterator is the byte-faithful path. The fallback keeps
-        injected legacy test/transport doubles compatible; it is not represented
-        as original transport bytes.
-        """
-        iterator = getattr(self.transport, "iter_raw_chunks", None)
-        if callable(iterator):
-            for raw_chunk in iterator():
-                observation = observe_transport_chunk(raw_chunk)
-                yield observation.raw_bytes.decode("utf-8", errors="replace")
-            return
-        yield from self.transport.read_lines()
-
     def poll_serial(self):
-        for line in self._iter_parser_lines():
+        for line in self.transport.read_lines():
             raw_line = line
             text = line.strip()
-            if not text:
-                continue
             if text.startswith("STATUS"):
                 if self.anonymous_mode:
                     for ch in (1, 2):
