@@ -63,14 +63,18 @@ class MainWindow(BaseMainWindow):
         install_raw_log_paste_ui(self)
         self.battery_serial_controller = context.get("battery_serial_controller") if context else None
         self.g2_root_diagnostic = diagnose_g2_object_store_root()
-        self.g2_object_store = (
-            create_existing_g2_object_store(self.g2_root_diagnostic)
-            if self.g2_root_diagnostic.ready else None
-        )
+        self.g2_object_store = None
+        self.g2_store_init_error = None
+        if self.g2_root_diagnostic.ready:
+            try:
+                self.g2_object_store = create_existing_g2_object_store(self.g2_root_diagnostic)
+            except Exception as exc:
+                self.g2_store_init_error = f"{type(exc).__name__}: {exc}"
         self._build_recipe_sequence_panel(); self._build_integrated_ui()
         self._log_event(self.g2_root_diagnostic.local_message())
         if self.g2_object_store is None:
-            self._log_event("Battery Transport Observation writer remains disabled until an existing G2 root is configured and validated.")
+            detail = f" Store construction failed: {self.g2_store_init_error}" if self.g2_store_init_error else ""
+            self._log_event("Battery Transport Observation writer remains disabled until an existing G2 root is configured and validated." + detail)
         else:
             self._log_event("Existing G2 Object Store validated and injected into BatteryTab; no files or directories were created.")
         if hasattr(self,"start"): self.start.setText("START BENCHMARK")
