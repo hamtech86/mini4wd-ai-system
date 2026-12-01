@@ -16,7 +16,7 @@ from database.path_resolver import connect_database, resolve_database_path
 
 
 class BatteryTab(QWidget):
-    def __init__(self, db_path=None, transport=None, parent=None, database_available=None, raw_log_library=None):
+    def __init__(self, db_path=None, transport=None, parent=None, database_available=None, raw_log_library=None, transport_observation_store=None):
         super().__init__(parent)
         if database_available is None:
             try:
@@ -28,6 +28,9 @@ class BatteryTab(QWidget):
         self.anonymous_mode = not self.database_available
         self.db_path = str(resolve_database_path(db_path, required_tables=("battery_model", "battery_instance", "battery_benchmark_result"))) if self.database_available else None
         self.transport = transport or BatterySerial()
+        # Injected only after the existing G2 root passes read-only startup checks.
+        # The Producer writer remains inactive until the byte-level lifecycle is wired.
+        self.transport_observation_store = transport_observation_store
         self.raw_log_library = raw_log_library or RawLogLibrary()
         self.samples = {1: [], 2: []}
         self.latest_status = {1: "IDLE", 2: "IDLE"}
