@@ -31,6 +31,11 @@ class BatteryTab(QWidget):
         # Injected only after the existing G2 root passes read-only startup checks.
         # The Producer writer remains inactive until the byte-level lifecycle is wired.
         self.transport_observation_store = transport_observation_store
+        if self.transport_observation_store is not None and hasattr(
+                self.transport, "set_transport_observation_store"):
+            self.transport.set_transport_observation_store(
+                self.transport_observation_store
+            )
         self.raw_log_library = raw_log_library or RawLogLibrary()
         self.samples = {1: [], 2: []}
         self.latest_status = {1: "IDLE", 2: "IDLE"}
