@@ -42,6 +42,22 @@ class BatterySerial:
         self.transport_observation_store = store
 
     def connect(self):
+        if self.connected:
+            return True
+        # If STREAM_OPENED could not be acknowledged during an earlier
+        # connection attempt, recover and close that incomplete reader stream
+        # before creating a new one. Never overwrite its pending writer.
+        if self._observation_writer is not None:
+            try:
+                if self._observation_pending:
+                    self._observation_writer.retry_pending()
+                    self._observation_pending = False
+                self._observation_writer.close()
+                self._observation_writer = None
+            except Exception as exc:
+                self._observation_pending = True
+                self.last_error = f"G2 previous stream recovery failed: {type(exc).__name__}: {exc}"
+                return False
         if serial is None:
             self.last_error = "pyserial is not installed"
             return False
@@ -58,14 +74,18 @@ class BatterySerial:
             self.last_error = ""
             return True
         except Exception as exc:
+            # Constructor failures can carry a writer with an unacknowledged
+            # STREAM_OPENED event. Retain it for recovery on the next attempt.
+            pending_writer = getattr(exc, "writer", None)
+            if pending_writer is not None:
+                self._observation_writer = pending_writer
+                self._observation_pending = True
             if self.serial:
                 try:
                     self.serial.close()
                 except Exception:
                     pass
             self.serial = None
-            self._observation_writer = None
-            self._observation_pending = False
             self.connected = False
             self.last_error = f"{type(exc).__name__}: {exc}"
             return False
