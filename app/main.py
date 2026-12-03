@@ -363,11 +363,26 @@ class MainWindow(BaseMainWindow):
     def disconnect_battery_serial(self):
         controller=self.battery_serial_controller
         if controller is not None:
-            try:controller.stop()
-            except Exception:pass
-            try:controller.disconnect()
-            except Exception:logger.exception("Failed to disconnect battery serial")
-        self.battery_serial_status.setText("BATTERY: DISCONNECTED  /dev/ttyUSB0");self.battery_connect.setEnabled(True);self.battery_disconnect.setEnabled(False);self.battery_tab.set_connected(False)
+            try:
+                controller.stop()
+            except Exception:
+                logger.exception("Failed to send Battery STOP before disconnect")
+            try:
+                disconnected = controller.disconnect()
+            except Exception:
+                logger.exception("Failed to disconnect battery serial")
+                disconnected = False
+            if disconnected is False:
+                QMessageBox.warning(
+                    self, "Battery G2 Storage",
+                    "G2への受信記録を確定できませんでした。接続とWriterを保持しています。"
+                    "保存先を確認してから再度切断してください。"
+                )
+                return
+        self.battery_serial_status.setText("BATTERY: DISCONNECTED  /dev/ttyUSB0")
+        self.battery_connect.setEnabled(True)
+        self.battery_disconnect.setEnabled(False)
+        self.battery_tab.set_connected(False)
 
     def _selected_motor_spec(self):
         if not self.database_available or not self.db_path:
