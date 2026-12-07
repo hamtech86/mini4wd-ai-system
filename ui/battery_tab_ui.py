@@ -7,8 +7,8 @@ registered as benchmark results.
 import sqlite3
 import uuid
 from datetime import datetime
-from PyQt5.QtCore import QTimer
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox, QLabel, QPushButton, QComboBox, QTabWidget, QMessageBox
+from PyQt5.QtCore import QTimer, Qt
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox, QLabel, QPushButton, QComboBox, QTabWidget, QScrollArea, QMessageBox
 from battery_system.serial import BatterySerial
 from raw_log_library import RawLog, RawLogLibrary
 from ui.battery_database_ui import BatteryDatabaseDialog
@@ -98,6 +98,12 @@ class BatteryTab(QWidget):
         self.all_stop = QPushButton("STOP")
         self.ch1_stop = QPushButton("STOP")
         self.ch2_stop = QPushButton("STOP")
+        self.all_start.setObjectName("battery_all_start")
+        self.ch1_start.setObjectName("battery_ch1_start")
+        self.ch2_start.setObjectName("battery_ch2_start")
+        self.all_stop.setObjectName("battery_all_stop")
+        self.ch1_stop.setObjectName("battery_ch1_stop")
+        self.ch2_stop.setObjectName("battery_ch2_stop")
         for col, b in enumerate((self.all_start, self.ch1_start, self.ch2_start)):
             cr.addWidget(b, 1, col)
         for col, b in enumerate((self.all_stop, self.ch1_stop, self.ch2_stop)):
@@ -127,20 +133,32 @@ class BatteryTab(QWidget):
             self.result_labels[ch] = QLabel(f"{ch} Result: no completed measurement")
             rr.addWidget(self.result_labels[ch], row, 0, 1, 2)
         self.register_result_button = QPushButton("REGISTER RESULT TO DATABASE")
+        self.register_result_button.setObjectName("battery_register_result")
         self.register_result_button.setEnabled(False)
         self.register_result_button.clicked.connect(self.register_results)
         rr.addWidget(self.register_result_button, 2, 0, 1, 2)
         self.retry_raw_log_button = QPushButton("RETRY LOCAL RAWLOG SAVE")
+        self.retry_raw_log_button.setObjectName("battery_retry_rawlog")
         self.retry_raw_log_button.setEnabled(False)
         self.retry_raw_log_button.clicked.connect(self.retry_anonymous_raw_log_saves)
         rr.addWidget(self.retry_raw_log_button, 3, 0, 1, 2)
         op.addWidget(result)
         op.addWidget(QLabel("正常終了(COMPLETE)した測定だけを、確認後に手動登録します。STOP/ERROR/CANCELはDB登録しません。"))
-        tabs.addTab(operation, "5A DISCHARGE")
+        # Keep the complete operation panel reachable on short displays.
+        # The Battery tab previously had no scroll area, unlike the Motor tab.
+        operation_scroll = QScrollArea()
+        operation_scroll.setObjectName("battery_operation_scroll")
+        operation_scroll.setWidgetResizable(True)
+        operation_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        operation_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        operation_scroll.setFrameShape(QScrollArea.NoFrame)
+        operation_scroll.setWidget(operation)
+        tabs.addTab(operation_scroll, "5A DISCHARGE")
 
         db_page = QWidget()
         db_layout = QVBoxLayout(db_page)
         db_button = QPushButton("OPEN BATTERY INSTANCE / RESULT DATABASE")
+        db_button.setObjectName("battery_open_database")
         db_button.clicked.connect(self.open_database)
         db_layout.addWidget(db_button)
         db_layout.addStretch(1)
