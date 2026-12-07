@@ -54,3 +54,41 @@ def test_battery_operation_controls_are_present_and_scroll_reachable():
         assert scroll.verticalScrollBar().maximum() > 0
     finally:
         tab.close()
+
+
+def test_integrated_main_window_keeps_operator_controls_in_composition(monkeypatch):
+    import ui.main_window as base_ui
+    import app.main as main_app
+    from PyQt5.QtWidgets import QWidget
+
+    class FakeBatteryTab(QWidget):
+        def __init__(self, *args, **kwargs):
+            super().__init__(kwargs.get("parent"))
+
+        def set_connected(self, connected):
+            self.connected = connected
+
+    def unavailable_database(**kwargs):
+        raise RuntimeError("test-only database unavailable")
+
+    monkeypatch.setattr(base_ui, "resolve_database_path", unavailable_database)
+    monkeypatch.setattr(main_app, "BatteryTab", FakeBatteryTab)
+    app = _app()
+    window = main_app.MainWindow({
+        "breakin_controller": None,
+        "serial_controller": None,
+        "battery_serial_controller": None,
+    })
+    try:
+        required = (
+            "motor_connect", "motor_disconnect", "motor_arm",
+            "battery_connect", "battery_disconnect", "emergency_stop_fixed",
+            "instance", "recipe", "start", "copy_error_button",
+            "ui_log", "error_code_label", "error_message_label",
+        )
+        assert all(getattr(window, name, None) is not None for name in required)
+        available = app.primaryScreen().availableGeometry()
+        assert window.width() <= available.width()
+        assert window.height() <= available.height()
+    finally:
+        window.close()
