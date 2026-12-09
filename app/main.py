@@ -21,6 +21,10 @@ from ui.main_window import MainWindow as BaseMainWindow
 from communication.serial_controller import SerialController
 from battery_system.serial import BatterySerial
 from app.application_builder import ApplicationBuilder
+from app.g2_object_store_config import (
+    create_existing_g2_object_store,
+    diagnose_g2_object_store_root,
+)
 from app.raw_log_paste import install_raw_log_paste_ui
 from ui.battery_tab_ui import BatteryTab
 from workers.breakin_worker import BreakinWorker
@@ -58,7 +62,21 @@ class MainWindow(BaseMainWindow):
         self._extract_motor_page(); self._build_estimated_result_panel()
         install_raw_log_paste_ui(self)
         self.battery_serial_controller = context.get("battery_serial_controller") if context else None
+        self.g2_root_diagnostic = diagnose_g2_object_store_root()
+        self.g2_object_store = None
+        self.g2_store_init_error = None
+        if self.g2_root_diagnostic.ready:
+            try:
+                self.g2_object_store = create_existing_g2_object_store(self.g2_root_diagnostic)
+            except Exception as exc:
+                self.g2_store_init_error = f"{type(exc).__name__}: {exc}"
         self._build_recipe_sequence_panel(); self._build_integrated_ui()
+        self._log_event(self.g2_root_diagnostic.local_message())
+        if self.g2_object_store is None:
+            detail = f" Store construction failed: {self.g2_store_init_error}" if self.g2_store_init_error else ""
+            self._log_event("Battery Transport Observation writer remains disabled until an existing G2 root is configured and validated." + detail)
+        else:
+            self._log_event("Existing G2 Object Store validated and injected into BatteryTab; no files or directories were created.")
         if hasattr(self,"start"): self.start.setText("START BENCHMARK")
 
     def _extract_motor_page(self):
@@ -101,7 +119,7 @@ class MainWindow(BaseMainWindow):
         self.emergency_stop_fixed.setEnabled(True)
         self.emergency_stop_fixed.clicked.connect(self.stop_run)
         root_layout.addWidget(self.emergency_stop_fixed)
-        tabs=QTabWidget(); tabs.addTab(old_central,"MOTOR BREAK-IN"); self.battery_tab=BatteryTab(self.db_path,transport=self.battery_serial_controller,parent=self,database_available=self.database_available); tabs.addTab(self.battery_tab,"BATTERY"); root_layout.addWidget(tabs,1); self._build_ui_log_panel(root_layout); self.setCentralWidget(root)
+        tabs=QTabWidget(); tabs.addTab(old_central,"MOTOR BREAK-IN"); self.battery_tab=BatteryTab(self.db_path,transport=self.battery_serial_controller,parent=self,database_available=self.database_available,transport_observation_store=self.g2_object_store); tabs.addTab(self.battery_tab,"BATTERY"); root_layout.addWidget(tabs,1); self._build_ui_log_panel(root_layout); self.setCentralWidget(root)
 
     BENCHMARK_PRESETS = UI_BENCHMARK_PRESETS
 
@@ -345,11 +363,26 @@ class MainWindow(BaseMainWindow):
     def disconnect_battery_serial(self):
         controller=self.battery_serial_controller
         if controller is not None:
-            try:controller.stop()
-            except Exception:pass
-            try:controller.disconnect()
-            except Exception:logger.exception("Failed to disconnect battery serial")
-        self.battery_serial_status.setText("BATTERY: DISCONNECTED  /dev/ttyUSB0");self.battery_connect.setEnabled(True);self.battery_disconnect.setEnabled(False);self.battery_tab.set_connected(False)
+            try:
+                controller.stop()
+            except Exception:
+                logger.exception("Failed to send Battery STOP before disconnect")
+            try:
+                disconnected = controller.disconnect()
+            except Exception:
+                logger.exception("Failed to disconnect battery serial")
+                disconnected = False
+            if disconnected is False:
+                QMessageBox.warning(
+                    self, "Battery G2 Storage",
+                    "G2への受信記録を確定できませんでした。接続とWriterを保持しています。"
+                    "保存先を確認してから再度切断してください。"
+                )
+                return
+        self.battery_serial_status.setText("BATTERY: DISCONNECTED  /dev/ttyUSB0")
+        self.battery_connect.setEnabled(True)
+        self.battery_disconnect.setEnabled(False)
+        self.battery_tab.set_connected(False)
 
     def _selected_motor_spec(self):
         if not self.database_available or not self.db_path:
