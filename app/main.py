@@ -85,12 +85,12 @@ class MainWindow(BaseMainWindow):
         self.database_mode_status = QLabel()
         self.database_mode_status.setWordWrap(True)
         if self.database_available:
-            self.database_mode_status.setText("DATABASE: AVAILABLE / NORMAL MODE")
+            self.database_mode_status.setText("DATABASE: AVAILABLE")
         else:
             self.database_mode_status.setText(
-                "ANONYMOUS MODE / DATABASE UNAVAILABLE — "
+                "DATABASE: UNAVAILABLE — "
                 + (self.database_error or "Database schema unavailable")
-                + " / Instance registration and DB result registration are disabled; local RawLogs are used."
+                + " / DB-dependent operations are disabled."
             )
         status_layout.addWidget(self.database_mode_status, 1)
 
