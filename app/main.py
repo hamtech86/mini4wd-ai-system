@@ -62,6 +62,16 @@ class MainWindow(BaseMainWindow):
         self._build_recipe_sequence_panel(); self._build_integrated_ui()
         if hasattr(self,"start"): self.start.setText("START BENCHMARK")
 
+    @staticmethod
+    def database_status_text(database_available, database_error=""):
+        if database_available:
+            return "DATABASE: AVAILABLE"
+        return (
+            "DATABASE: UNAVAILABLE — "
+            + (database_error or "Database schema unavailable")
+            + " / DB-dependent operations are disabled."
+        )
+
     def _extract_motor_page(self):
         central=self.centralWidget()
         if central is None:return
@@ -84,14 +94,9 @@ class MainWindow(BaseMainWindow):
         status_layout.setSpacing(10)
         self.database_mode_status = QLabel()
         self.database_mode_status.setWordWrap(True)
-        if self.database_available:
-            self.database_mode_status.setText("DATABASE: AVAILABLE")
-        else:
-            self.database_mode_status.setText(
-                "DATABASE: UNAVAILABLE — "
-                + (self.database_error or "Database schema unavailable")
-                + " / DB-dependent operations are disabled."
-            )
+        self.database_mode_status.setText(
+            self.database_status_text(self.database_available, self.database_error)
+        )
         status_layout.addWidget(self.database_mode_status, 1)
 
         # Keep the physical-stop request available even while idle; it must
