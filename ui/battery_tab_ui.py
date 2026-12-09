@@ -165,7 +165,7 @@ class BatteryTab(QWidget):
         self.model.addItem("DATABASE AVAILABLE" if self.database_available else "DATABASE UNAVAILABLE", None)
         self.model.setEnabled(self.database_available)
         for combo in (self.ch1_instance, self.ch2_instance):
-            combo.addItem("SELECT INSTANCE OR ANONYMOUS", None)
+            combo.addItem("SELECT INSTANCE", None)
             combo.addItem("ANONYMOUS", self.ANONYMOUS_SELECTION)
         if not self.database_available:
             self.assignment_status.setText(
