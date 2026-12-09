@@ -302,7 +302,7 @@ class MainWindow(QMainWindow):
 
     def open_manager(self):
         if not self.database_available:
-            QMessageBox.information(self, "Anonymous Mode", "Database-backed Instance management is unavailable in Anonymous Mode.")
+            QMessageBox.information(self, "Database Unavailable", "Database-backed Instance management is unavailable while the database is unavailable.")
             return
         try:
             from motor_system.python.ui.motor_manager_ui import MotorManagerUI
@@ -545,7 +545,7 @@ class MainWindow(QMainWindow):
 
     def update_database(self):
         if not self.database_available or not self.db_path:
-            QMessageBox.information(self, "Anonymous Mode", "Database registration is unavailable. The local RawLog remains the measurement record.")
+            QMessageBox.information(self, "Database Unavailable", "Database registration is unavailable. The local RawLog remains the measurement record.")
             return
         if self.database_updated:
             return
