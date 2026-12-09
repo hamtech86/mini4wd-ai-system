@@ -33,6 +33,8 @@ class BatteryTab(QWidget):
         self.latest_status = {1: "IDLE", 2: "IDLE"}
         self.session_started = {1: None, 2: None}
         self.completed = {1: False, 2: False}
+        self.measurement_anonymous = {1: False, 2: False}
+        self.measurement_instance_id = {1: None, 2: None}
         self._raw_capture = {1: [], 2: []}
         self._capture_active = {1: False, 2: False}
         self._capture_terminal_status = {1: None, 2: None}
@@ -193,6 +195,9 @@ class BatteryTab(QWidget):
     def _is_anonymous_channel(self, channel):
         return self._instance_combo(channel).currentData() == self.ANONYMOUS_SELECTION
 
+    def _is_anonymous_measurement(self, channel):
+        return bool(self.measurement_anonymous[channel])
+
     def is_anonymous_selected(self):
         return any(self._is_anonymous_channel(channel) for channel in (1, 2))
 
@@ -225,7 +230,7 @@ class BatteryTab(QWidget):
         else:
             self.timer.stop()
             for ch in (1, 2):
-                if self._is_anonymous_channel(ch) and self._capture_active[ch]:
+                if self._is_anonymous_measurement(ch) and self._capture_active[ch]:
                     terminal = self._capture_terminal_status[ch] or "DISCONNECTED_INCOMPLETE"
                     self._finalize_anonymous_raw_log(ch, terminal)
 
@@ -240,15 +245,18 @@ class BatteryTab(QWidget):
         elif value in ("STOPPED", "STOP", "TIMEOUT", "CANCEL", "CANCELLED", "ERROR"):
             self.completed[ch] = False
             self.result_labels[f"CH{ch}"].setText(f"CH{ch} Result: {value} / DB登録不可")
-        if self._is_anonymous_channel(ch) and value in ("COMPLETE", "STOPPED", "STOP", "TIMEOUT", "CANCEL", "CANCELLED", "ERROR"):
+        if self._is_anonymous_measurement(ch) and value in ("COMPLETE", "STOPPED", "STOP", "TIMEOUT", "CANCEL", "CANCELLED", "ERROR"):
             self._finalize_anonymous_raw_log(ch, value)
+        if value in ("COMPLETE", "STOPPED", "STOP", "TIMEOUT", "CANCEL", "CANCELLED", "ERROR"):
+            self._instance_combo(ch).setEnabled(True)
         self._update_register_button()
 
     def _update_register_button(self):
         self.register_result_button.setEnabled(
             self.database_available
             and any(
-                not self._is_anonymous_channel(ch)
+                not self._is_anonymous_measurement(ch)
+                and self.measurement_instance_id[ch] is not None
                 and self.completed[ch]
                 and self.samples[ch]
                 for ch in (1, 2)
@@ -256,7 +264,7 @@ class BatteryTab(QWidget):
         )
 
     def _finalize_anonymous_raw_log(self, channel, terminal_status):
-        if not self._is_anonymous_channel(channel) or not self._capture_active[channel]:
+        if not self._is_anonymous_measurement(channel) or not self._capture_active[channel]:
             return None
         body = "".join(self._raw_capture[channel])
         self._capture_terminal_status[channel] = terminal_status
@@ -355,11 +363,19 @@ class BatteryTab(QWidget):
             self.session_started[ch] = now
             self.samples[ch] = []
             self.completed[ch] = False
+            self.measurement_anonymous[ch] = self._is_anonymous_channel(ch)
+            self.measurement_instance_id[ch] = (
+                None if self.measurement_anonymous[ch] else self._instance_combo(ch).currentData()
+            )
         if not self.transport.start(channel):
+            for ch in targets:
+                self.measurement_anonymous[ch] = False
+                self.measurement_instance_id[ch] = None
             QMessageBox.warning(self, "Battery", "STARTコマンドを送信できませんでした。")
             return
         for ch in targets:
-            if self._is_anonymous_channel(ch):
+            self._instance_combo(ch).setEnabled(False)
+            if self._is_anonymous_measurement(ch):
                 self._raw_capture[ch] = []
                 self._capture_active[ch] = True
                 self.local_raw_log_ids[ch] = None
@@ -383,7 +399,7 @@ class BatteryTab(QWidget):
             text = line.strip()
             if text.startswith("STATUS"):
                 for ch in (1, 2):
-                    if self._is_anonymous_channel(ch) and self._capture_active[ch]:
+                    if self._is_anonymous_measurement(ch) and self._capture_active[ch]:
                         self._raw_capture[ch].append(raw_line)
                 parts = text.split(',')
                 if len(parts) >= 3:
@@ -403,16 +419,16 @@ class BatteryTab(QWidget):
                         raw_channel = None
                     targets = (raw_channel,) if raw_channel in (1, 2) else (1, 2)
                     for target in targets:
-                        if self._is_anonymous_channel(target) and self._capture_active[target]:
+                        if self._is_anonymous_measurement(target) and self._capture_active[target]:
                             self._raw_capture[target].append(raw_line)
                 continue
             ch = sample.channel
             if ch not in self.samples:
                 for target in (1, 2):
-                    if self._is_anonymous_channel(target) and self._capture_active[target]:
+                    if self._is_anonymous_measurement(target) and self._capture_active[target]:
                         self._raw_capture[target].append(raw_line)
                 continue
-            if self._is_anonymous_channel(ch) and self._capture_active[ch]:
+            if self._is_anonymous_measurement(ch) and self._capture_active[ch]:
                 self._raw_capture[ch].append(raw_line)
             prefix = f"CH{ch}"
             self.samples[ch].append(sample)
@@ -468,8 +484,8 @@ class BatteryTab(QWidget):
         for ch in (1, 2):
             if not self.completed[ch]:
                 continue
-            iid = self.ch1_instance.currentData() if ch == 1 else self.ch2_instance.currentData()
-            if not self._is_anonymous_channel(ch) and self.samples[ch] and iid is not None:
+            iid = self.measurement_instance_id[ch]
+            if not self._is_anonymous_measurement(ch) and self.samples[ch] and iid is not None:
                 completed.append((ch, iid, self._stats(self.samples[ch])))
         if not completed:
             QMessageBox.warning(self, "Battery Result", "正常終了(COMPLETE)した測定がありません。")
@@ -505,6 +521,8 @@ class BatteryTab(QWidget):
             QMessageBox.information(self, "Battery Result", "COMPLETEしたMeasurementとBenchmark Resultを登録しました。")
             for ch, _, _ in completed:
                 self.completed[ch] = False
+                self.measurement_instance_id[ch] = None
+                self.measurement_anonymous[ch] = False
                 self.result_labels[f"CH{ch}"].setText(f"CH{ch} Result: REGISTERED")
             self._update_register_button()
         except sqlite3.Error as exc:
