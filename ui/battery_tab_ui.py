@@ -50,6 +50,7 @@ class BatteryTab(QWidget):
     def _build(self):
         root = QVBoxLayout(self)
         tabs = QTabWidget()
+        self.tabs = tabs
         operation = QWidget()
         op = QVBoxLayout(operation)
 
