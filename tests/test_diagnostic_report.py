@@ -120,7 +120,7 @@ def test_identical_remote_blob_is_detected_for_safe_retry(tmp_path, monkeypatch)
 def test_upload_status_file_is_not_included_on_retry(tmp_path, monkeypatch):
     library = RawLogLibrary(tmp_path / "raw")
     battery = RawLog(device_type="BATTERY", channel="CH1")
-    library.register(battery, "RAW\\n")
+    library.register(battery, "RAW\n")
     service = DiagnosticReportService(
         library, tmp_path / "reports", token="test-token"
     )
@@ -164,7 +164,7 @@ def test_upload_network_failure_retains_local_bundle(tmp_path, monkeypatch):
 
     library = RawLogLibrary(tmp_path / "raw")
     log = RawLog(device_type="BATTERY", channel="CH1")
-    library.register(log, "RAW\\r\\n")
+    library.register(log, "RAW\r\n")
     service = DiagnosticReportService(library, tmp_path / "reports", token="test-token")
     bundle = service.create_local_bundle("BATTERY", [log.log_id], run_id="network-failure")
 
@@ -176,7 +176,7 @@ def test_upload_network_failure_retains_local_bundle(tmp_path, monkeypatch):
         service.upload_bundle(bundle)
     assert error.value.local_bundle == bundle
     assert (bundle / "manifest.json").is_file()
-    assert (bundle / "raw_logs" / f"{log.log_id}.log").read_bytes() == b"RAW\\r\\n"
+    assert (bundle / "raw_logs" / f"{log.log_id}.log").read_bytes() == b"RAW\r\n"
     assert not (bundle / "upload_status.json").exists()
 
 
@@ -185,7 +185,7 @@ def test_upload_http_rejection_retains_local_bundle(tmp_path, monkeypatch):
 
     library = RawLogLibrary(tmp_path / "raw")
     log = RawLog(device_type="MOTOR")
-    library.register(log, "MOTOR RAW\\n")
+    library.register(log, "MOTOR RAW\n")
     service = DiagnosticReportService(library, tmp_path / "reports", token="test-token")
     bundle = service.create_local_bundle("MOTOR", [log.log_id], run_id="http-rejection")
 
@@ -197,14 +197,14 @@ def test_upload_http_rejection_retains_local_bundle(tmp_path, monkeypatch):
         service.upload_bundle(bundle)
     assert error.value.local_bundle == bundle
     assert (bundle / "manifest.json").is_file()
-    assert (bundle / "raw_logs" / f"{log.log_id}.log").read_bytes() == b"MOTOR RAW\\n"
+    assert (bundle / "raw_logs" / f"{log.log_id}.log").read_bytes() == b"MOTOR RAW\n"
     assert not (bundle / "upload_status.json").exists()
 
 
 def test_partial_upload_failure_retains_bundle_and_does_not_mark_uploaded(tmp_path, monkeypatch):
     library = RawLogLibrary(tmp_path / "raw")
     log = RawLog(device_type="BATTERY", channel="CH2")
-    library.register(log, "CH2 RAW\\n")
+    library.register(log, "CH2 RAW\n")
     service = DiagnosticReportService(library, tmp_path / "reports", token="test-token")
     bundle = service.create_local_bundle("BATTERY", [log.log_id], run_id="partial-failure")
     calls = []
@@ -221,7 +221,7 @@ def test_partial_upload_failure_retains_bundle_and_does_not_mark_uploaded(tmp_pa
     assert "1/2 files" in str(error.value)
     assert error.value.local_bundle == bundle
     assert (bundle / "manifest.json").is_file()
-    assert (bundle / "raw_logs" / f"{log.log_id}.log").read_bytes() == b"CH2 RAW\\n"
+    assert (bundle / "raw_logs" / f"{log.log_id}.log").read_bytes() == b"CH2 RAW\n"
     assert not (bundle / "upload_status.json").exists()
 
 
@@ -229,7 +229,7 @@ def test_diagnostic_token_is_not_written_to_bundle_files(tmp_path):
     secret = "ghp_test_secret_token_not_for_persistence"
     library = RawLogLibrary(tmp_path / "raw")
     log = RawLog(device_type="BATTERY", channel="CH1")
-    library.register(log, "DATA,1\\n")
+    library.register(log, "DATA,1\n")
     service = DiagnosticReportService(library, tmp_path / "reports", token=secret)
     bundle = service.create_local_bundle("BATTERY", [log.log_id], run_id="token-not-persisted")
     for path in bundle.rglob("*"):
