@@ -120,7 +120,7 @@ def test_identical_remote_blob_is_detected_for_safe_retry(tmp_path, monkeypatch)
 def test_upload_status_file_is_not_included_on_retry(tmp_path, monkeypatch):
     library = RawLogLibrary(tmp_path / "raw")
     battery = RawLog(device_type="BATTERY", channel="CH1")
-    library.register(battery, "RAW\n")
+    library.register(battery, "RAW\\n")
     service = DiagnosticReportService(
         library, tmp_path / "reports", token="test-token"
     )
