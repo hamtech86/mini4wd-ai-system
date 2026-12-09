@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import QApplication
 
 from app.main import MainWindow
 from ui.battery_tab_ui import BatteryTab
+from raw_log_library import RawLogLibrary
 
 
 def _qapp():
@@ -37,7 +38,7 @@ def test_battery_anonymous_requires_explicit_instance_selection(tmp_path):
         db_path=tmp_path / "must-not-be-created.db",
         transport=_Transport(),
         database_available=False,
-        raw_log_library=None,
+        raw_log_library=RawLogLibrary(tmp_path / "raw-logs"),
     )
     assert tab.database_available is False
     assert tab.db_path is None
