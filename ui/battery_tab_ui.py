@@ -233,6 +233,7 @@ class BatteryTab(QWidget):
                 if self._is_anonymous_measurement(ch) and self._capture_active[ch]:
                     terminal = self._capture_terminal_status[ch] or "DISCONNECTED_INCOMPLETE"
                     self._finalize_anonymous_raw_log(ch, terminal)
+                self._instance_combo(ch).setEnabled(not self._capture_active[ch])
 
     def _status(self, ch, value):
         value = str(value).strip().upper()
@@ -248,7 +249,7 @@ class BatteryTab(QWidget):
         if self._is_anonymous_measurement(ch) and value in ("COMPLETE", "STOPPED", "STOP", "TIMEOUT", "CANCEL", "CANCELLED", "ERROR"):
             self._finalize_anonymous_raw_log(ch, value)
         if value in ("COMPLETE", "STOPPED", "STOP", "TIMEOUT", "CANCEL", "CANCELLED", "ERROR"):
-            self._instance_combo(ch).setEnabled(True)
+            self._instance_combo(ch).setEnabled(not self._capture_active[ch])
         self._update_register_button()
 
     def _update_register_button(self):
@@ -313,6 +314,7 @@ class BatteryTab(QWidget):
             terminal_status = self._capture_terminal_status[ch]
             if self._capture_active[ch] and terminal_status:
                 self._finalize_anonymous_raw_log(ch, terminal_status)
+            self._instance_combo(ch).setEnabled(not self._capture_active[ch])
         self.retry_raw_log_button.setEnabled(any(
             self._capture_active[ch] and self._capture_terminal_status[ch] for ch in (1, 2)
         ))
@@ -340,7 +342,7 @@ class BatteryTab(QWidget):
                 return
         pending_anonymous = [
             ch for ch in targets
-            if self._is_anonymous_channel(ch)
+            if self._is_anonymous_measurement(ch)
             and self._capture_active[ch]
             and self._capture_terminal_status[ch]
         ]
