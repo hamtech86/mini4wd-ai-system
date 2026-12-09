@@ -1,8 +1,10 @@
 # Main UI 外部設計正本
 
 - 文書ID: MAIN-UI-EXT-DESIGN
-- 版: 1.2
+- 版: 1.3
 - 作成日: 2026-10-23
+- 更新日: 2026-12-09
+- 変更履歴: v1.3 — Issue #80 統括承認 #7534784730 に基づき、既決のBattery Instance / DB availability境界を§3.2.1に文書化。NONEの意味は定義しない。
 - 対象: `hamtech86/mini4wd-ai-system` の Main UI
 - 関連: [Issue #35 — 最新仕様・正本](https://github.com/hamtech86/mini4wd-ai-system/issues/35)、[Issue #80 — Main UI改修](https://github.com/hamtech86/mini4wd-ai-system/issues/80)、[Issue #93 — 統合ゲート](https://github.com/hamtech86/mini4wd-ai-system/issues/93)、[PR #119 — Benchmark preset scope](https://github.com/hamtech86/mini4wd-ai-system/pull/119)、[PR #120 — TuneBasic INPUT ramps](https://github.com/hamtech86/mini4wd-ai-system/pull/120)
 
@@ -60,6 +62,16 @@ Main に詳細情報を集約しないもの:
 - 右側: Recipe dropdown
 
 既存の操作体系を維持し、Benchmark 専用の独立セレクターを追加しない。画面幅に応じて縦配置へ変更してもよいが、選択項目の意味と操作順序は維持する。
+
+### 3.2.1 Battery Instance selection と DB availability
+
+- DB availability（AVAILABLE / UNAVAILABLE）は実行環境の状態であり、Battery Instanceの選択値ではない。
+- Battery Instance側の契約用語はIssue #220のANONYMOUS / NONE / ASSIGNEDを維持する。各値の意味・発生条件・関連付けはIssue #220および共通契約に従い、UI担当が新しい意味を定義しない。
+- DB UNAVAILABLEをANONYMOUS、NONE、ASSIGNEDのいずれかへ自動変換しない。DB UNAVAILABLEはInstance未登録・未選択・空DBを意味しない。
+- ANONYMOUSはBattery Instance選択UIからユーザーが明示的に選ぶ。独立したヘッダートグルは追加しない。
+- DB UNAVAILABLE時もBattery内のDATABASEタブを表示する。DB依存操作だけを無効化し、無効理由を表示する。DB状態を「0件」や「NONE」と表示しない。
+- UI起動・タブ表示・DB操作から、DBの暗黙作成、migration、repairを行わない。
+- CH1 / CH2は独立した表示・選択・RawLogとして扱い、UIで平均・合算・相互補完しない。
 
 ### 3.3 実行状態・Sequence
 
