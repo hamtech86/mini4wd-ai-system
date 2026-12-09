@@ -49,6 +49,11 @@ def test_battery_anonymous_requires_explicit_instance_selection(tmp_path):
     tab.ch1_instance.setCurrentIndex(1)
     assert tab._is_anonymous_channel(1) is True
     assert tab._is_anonymous_channel(2) is False
+    tab.start_channel(1)
+    assert tab.measurement_anonymous[1] is True
+    assert tab.measurement_anonymous[2] is False
+    assert tab.ch1_instance.isEnabled() is False
+    assert tab.ch2_instance.isEnabled() is True
     assert tab.anonymous_mode is True
     assert not (tmp_path / "must-not-be-created.db").exists()
 
