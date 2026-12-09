@@ -99,6 +99,9 @@ def test_battery_tab_falls_back_to_anonymous_mode_without_creating_database(
     missing = tmp_path / "missing.db"
     tab = BatteryTab(missing)
     try:
+        assert not tab.anonymous_mode
+        assert tab.ch1_instance.currentData() is None
+        tab.ch1_instance.setCurrentIndex(1)
         assert tab.anonymous_mode
         assert tab.db_path is None
     finally:
