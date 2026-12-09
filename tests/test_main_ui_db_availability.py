@@ -34,9 +34,11 @@ def test_main_database_unavailable_status_does_not_claim_anonymous():
 
 def test_battery_anonymous_requires_explicit_instance_selection(tmp_path):
     _qapp()
+    transport = _Transport()
+    transport.connected = True
     tab = BatteryTab(
         db_path=tmp_path / "must-not-be-created.db",
-        transport=_Transport(),
+        transport=transport,
         database_available=False,
         raw_log_library=RawLogLibrary(tmp_path / "raw-logs"),
     )
