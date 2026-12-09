@@ -462,7 +462,7 @@ class BatteryTab(QWidget):
 
     def register_results(self):
         if not self.database_available or not self.db_path:
-            QMessageBox.information(self, "Anonymous Mode", "Database registration is unavailable. The original local RawLog is retained instead.")
+            QMessageBox.information(self, "Database Unavailable", "Database registration is unavailable. The original local RawLog is retained instead.")
             return
         completed = []
         for ch in (1, 2):
