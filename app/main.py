@@ -41,8 +41,9 @@ class MainWindow(BaseMainWindow):
 
     def __init__(self, context=None):
         # Validate the full integrated MainUI schema once. A missing database
-        # or incomplete schema selects Anonymous Mode; it never creates or
-        # repairs a database. Serial transports remain disconnected.
+        # or incomplete schema disables DB-dependent operations; Instance
+        # selection is independent and no database is created or repaired.
+        # Serial transports remain disconnected.
         context = dict(context or {})
         try:
             db_path = base_ui.resolve_database_path(required_tables=self.MAIN_UI_REQUIRED_TABLES)
@@ -322,7 +323,7 @@ class MainWindow(BaseMainWindow):
     def open_manager(self):
         """Open the Motor Instance Manager with the Local Raw Log manager attached."""
         if not self.database_available or not self.db_path:
-            QMessageBox.information(self, "Anonymous Mode", "Instance Manager is unavailable without the database.")
+            QMessageBox.information(self, "Database Unavailable", "Instance Manager is unavailable while the database is unavailable.")
             return
         try:
             from motor_system.python.ui.motor_manager_ui import MotorManagerUI
