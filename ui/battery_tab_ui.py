@@ -246,7 +246,13 @@ class BatteryTab(QWidget):
 
     def _update_register_button(self):
         self.register_result_button.setEnabled(
-            self.database_available and any(self.completed[ch] and self.samples[ch] for ch in (1, 2))
+            self.database_available
+            and any(
+                not self._is_anonymous_channel(ch)
+                and self.completed[ch]
+                and self.samples[ch]
+                for ch in (1, 2)
+            )
         )
 
     def _finalize_anonymous_raw_log(self, channel, terminal_status):
