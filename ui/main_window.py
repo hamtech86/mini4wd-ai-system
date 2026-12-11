@@ -70,8 +70,18 @@ class MainWindow(QMainWindow):
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.refresh_runtime)
         self.setWindowTitle("MINI4WD AI SYSTEM - MOTOR BREAKIN V3")
-        self.resize(700, 1080)
-        self.setMinimumSize(620, 600)
+        # Fit the initial window inside the usable desktop area. The old
+        # 700x1080 default placed lower controls outside common 768px-high
+        # laptop displays before the operator could reach them.
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            initial_width = max(1, min(1000, available.width() - 24))
+            initial_height = max(1, min(900, available.height() - 24))
+        else:
+            initial_width, initial_height = 900, 720
+        self.setMinimumSize(min(620, initial_width), min(560, initial_height))
+        self.resize(initial_width, initial_height)
         self.build_ui()
         if not self.database_available:
             self.manager.setEnabled(False)
