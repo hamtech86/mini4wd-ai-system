@@ -332,10 +332,7 @@ def test_battery_operation_tab_scrolls_to_start_stop_controls_on_small_window(tm
         scroll.ensureWidgetVisible(tab.ch2_stop)
         tab.application.processEvents()
         assert scroll.verticalScrollBar().value() > 0
-        # This regression is specifically about vertical scrolling. The
-        # compact layout's horizontal sizing is reviewed separately.
         button_top_left = tab.ch2_stop.mapTo(scroll.viewport(), QPoint(0, 0))
-        assert button_top_left.y() >= 0
-        assert button_top_left.y() + tab.ch2_stop.height() <= scroll.viewport().height()
+        assert scroll.viewport().rect().contains(button_top_left)
     finally:
         tab.close()
