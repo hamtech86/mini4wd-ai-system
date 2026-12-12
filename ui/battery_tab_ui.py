@@ -104,6 +104,7 @@ class BatteryTab(QWidget):
         self.ch1_instance.currentIndexChanged.connect(self._instance_selection_changed)
         self.ch2_instance.currentIndexChanged.connect(self._instance_selection_changed)
         self.assignment_status = QLabel("Battery Model / Instanceを読み込み中...")
+        self.assignment_status.setWordWrap(True)
         ar.addWidget(self.assignment_status)
         op.addWidget(assignment)
 
