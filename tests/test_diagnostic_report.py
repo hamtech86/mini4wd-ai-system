@@ -140,3 +140,98 @@ def test_upload_status_file_is_not_included_on_retry(tmp_path, monkeypatch):
     service.upload_bundle(bundle)
     assert len(uploaded_paths) == first_count * 2
     assert all(not path.endswith("upload_status.json") for path in uploaded_paths)
+
+
+
+def test_diagnostic_context_uses_explicit_battery_selection():
+    from types import SimpleNamespace
+    from ui.diagnostic_report_dialog import DiagnosticReportDialog
+
+    battery = SimpleNamespace(is_anonymous_selected=lambda: False)
+    window = SimpleNamespace(database_available=False, battery_tab=battery)
+    context = DiagnosticReportDialog.build_report_context(window)
+    assert context["database_available"] is False
+    assert context["anonymous_mode"] is False
+    assert context["battery_anonymous_mode"] is False
+
+    battery.is_anonymous_selected = lambda: True
+    context = DiagnosticReportDialog.build_report_context(window)
+    assert context["battery_anonymous_mode"] is True
+
+
+def test_upload_network_failure_retains_local_bundle(tmp_path, monkeypatch):
+    import urllib.error
+
+    library = RawLogLibrary(tmp_path / "raw")
+    log = RawLog(device_type="BATTERY", channel="CH1")
+    library.register(log, "RAW\r\n")
+    service = DiagnosticReportService(library, tmp_path / "reports", token="test-token")
+    bundle = service.create_local_bundle("BATTERY", [log.log_id], run_id="network-failure")
+
+    def fail(*args, **kwargs):
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr(service, "_put_new_file", fail)
+    with pytest.raises(DiagnosticReportError) as error:
+        service.upload_bundle(bundle)
+    assert error.value.local_bundle == bundle
+    assert (bundle / "manifest.json").is_file()
+    assert (bundle / "raw_logs" / f"{log.log_id}.log").read_bytes() == b"RAW\r\n"
+    assert not (bundle / "upload_status.json").exists()
+
+
+def test_upload_http_rejection_retains_local_bundle(tmp_path, monkeypatch):
+    import urllib.error
+
+    library = RawLogLibrary(tmp_path / "raw")
+    log = RawLog(device_type="MOTOR")
+    library.register(log, "MOTOR RAW\n")
+    service = DiagnosticReportService(library, tmp_path / "reports", token="test-token")
+    bundle = service.create_local_bundle("MOTOR", [log.log_id], run_id="http-rejection")
+
+    def reject(*args, **kwargs):
+        raise urllib.error.HTTPError("https://api.github.com", 403, "forbidden", {}, None)
+
+    monkeypatch.setattr(service, "_put_new_file", reject)
+    with pytest.raises(DiagnosticReportError) as error:
+        service.upload_bundle(bundle)
+    assert error.value.local_bundle == bundle
+    assert (bundle / "manifest.json").is_file()
+    assert (bundle / "raw_logs" / f"{log.log_id}.log").read_bytes() == b"MOTOR RAW\n"
+    assert not (bundle / "upload_status.json").exists()
+
+
+def test_partial_upload_failure_retains_bundle_and_does_not_mark_uploaded(tmp_path, monkeypatch):
+    library = RawLogLibrary(tmp_path / "raw")
+    log = RawLog(device_type="BATTERY", channel="CH2")
+    library.register(log, "CH2 RAW\n")
+    service = DiagnosticReportService(library, tmp_path / "reports", token="test-token")
+    bundle = service.create_local_bundle("BATTERY", [log.log_id], run_id="partial-failure")
+    calls = []
+
+    def partial(path, content, message):
+        calls.append(path)
+        if len(calls) == 2:
+            raise RuntimeError("second file rejected")
+        return {"status": "created"}
+
+    monkeypatch.setattr(service, "_put_new_file", partial)
+    with pytest.raises(DiagnosticReportError) as error:
+        service.upload_bundle(bundle)
+    assert "1/2 files" in str(error.value)
+    assert error.value.local_bundle == bundle
+    assert (bundle / "manifest.json").is_file()
+    assert (bundle / "raw_logs" / f"{log.log_id}.log").read_bytes() == b"CH2 RAW\n"
+    assert not (bundle / "upload_status.json").exists()
+
+
+def test_diagnostic_token_is_not_written_to_bundle_files(tmp_path):
+    secret = "ghp_test_secret_token_not_for_persistence"
+    library = RawLogLibrary(tmp_path / "raw")
+    log = RawLog(device_type="BATTERY", channel="CH1")
+    library.register(log, "DATA,1\n")
+    service = DiagnosticReportService(library, tmp_path / "reports", token=secret)
+    bundle = service.create_local_bundle("BATTERY", [log.log_id], run_id="token-not-persisted")
+    for path in bundle.rglob("*"):
+        if path.is_file():
+            assert secret.encode("utf-8") not in path.read_bytes()

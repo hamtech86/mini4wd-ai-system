@@ -69,6 +69,22 @@ class DiagnosticReportDialog(QDialog):
         except Exception as exc:
             self.status.setText(f"RawLog listing failed: {type(exc).__name__}: {exc}")
 
+    @staticmethod
+    def build_report_context(window):
+        """Build report context from explicit UI selections, not DB availability."""
+        context = {
+            "database_available": bool(getattr(window, "database_available", False)),
+            "anonymous_mode": bool(getattr(window, "anonymous_mode", False)),
+        }
+        instance_widget = getattr(window, "instance", None)
+        if instance_widget is not None and callable(getattr(instance_widget, "currentData", None)):
+            context["motor_instance_id"] = instance_widget.currentData()
+        battery_tab = getattr(window, "battery_tab", None)
+        if battery_tab is not None:
+            selector = getattr(battery_tab, "is_anonymous_selected", None)
+            context["battery_anonymous_mode"] = bool(selector()) if callable(selector) else False
+        return context
+
     def create_report(self):
         selected = [
             self.logs.item(index).data(Qt.UserRole)
@@ -83,16 +99,7 @@ class DiagnosticReportDialog(QDialog):
         ui_events = window.ui_log.toPlainText() if hasattr(window, "ui_log") else ""
         error_code = getattr(window, "_ui_error_code", None)
         error_message = getattr(window, "_ui_error_message", None)
-        context = {
-            "database_available": bool(getattr(window, "database_available", False)),
-            "anonymous_mode": not bool(getattr(window, "database_available", False)),
-        }
-        instance_widget = getattr(window, "instance", None)
-        if instance_widget is not None and callable(getattr(instance_widget, "currentData", None)):
-            context["motor_instance_id"] = instance_widget.currentData()
-        battery_tab = getattr(window, "battery_tab", None)
-        if battery_tab is not None:
-            context["battery_anonymous_mode"] = bool(getattr(battery_tab, "anonymous_mode", False))
+        context = self.build_report_context(window)
 
         service = DiagnosticReportService(
             self.library, report_root=self.report_root,

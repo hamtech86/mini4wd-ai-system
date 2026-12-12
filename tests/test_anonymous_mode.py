@@ -33,6 +33,12 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+def select_anonymous(tab, *channels):
+    for channel in channels:
+        combo = tab.ch1_instance if channel == 1 else tab.ch2_instance
+        combo.setCurrentIndex(1)
+
+
 def test_battery_anonymous_mode_allows_instance_free_channel_and_saves_rawlog(tmp_path):
     qapp()
     transport = FakeBatteryTransport()
@@ -43,11 +49,12 @@ def test_battery_anonymous_mode_allows_instance_free_channel_and_saves_rawlog(tm
         database_available=False,
         raw_log_library=library,
     )
+    select_anonymous(tab, 1, 2)
     try:
         tab.set_connected(True)
         assert tab.anonymous_mode
-        assert tab.ch1_instance.currentData() is None
-        assert tab.ch2_instance.currentData() is None
+        assert tab.ch1_instance.currentData() == tab.ANONYMOUS_SELECTION
+        assert tab.ch2_instance.currentData() == tab.ANONYMOUS_SELECTION
         assert tab.ch1_start.isEnabled()
         assert tab.ch2_start.isEnabled()
         assert not tab.register_result_button.isEnabled()
@@ -86,6 +93,7 @@ def test_battery_anonymous_mode_preserves_incomplete_rawlog_on_disconnect(tmp_pa
         database_available=False,
         raw_log_library=library,
     )
+    select_anonymous(tab, 2)
     try:
         tab.set_connected(True)
         tab.start_channel(2)
@@ -149,7 +157,8 @@ def test_mainui_starts_in_anonymous_mode_without_database(monkeypatch):
     try:
         assert not window.database_available
         assert window.db_path is None
-        assert "ANONYMOUS MODE" in window.database_mode_status.text()
+        assert "DATABASE: UNAVAILABLE" in window.database_mode_status.text()
+        assert "ANONYMOUS MODE" not in window.database_mode_status.text()
         assert window.instance.currentData() is None
         assert "ANONYMOUS MODE" in window.instance.currentText()
         assert not window.manager.isEnabled()
@@ -191,7 +200,8 @@ def test_mainui_starts_anonymous_mode_for_incomplete_schema_without_migrating_it
     try:
         assert not window.database_available
         assert "missing tables" in window.database_error
-        assert "ANONYMOUS MODE" in window.database_mode_status.text()
+        assert "DATABASE: UNAVAILABLE" in window.database_mode_status.text()
+        assert "ANONYMOUS MODE" not in window.database_mode_status.text()
     finally:
         window.close()
 
@@ -212,6 +222,7 @@ def test_battery_anonymous_mode_simultaneous_channels_save_separate_rawlogs(tmp_
         database_available=False,
         raw_log_library=library,
     )
+    select_anonymous(tab, 1, 2)
     try:
         tab.set_connected(True)
         tab.start_channel(None)
@@ -265,6 +276,7 @@ def test_anonymous_rawlog_save_failure_remains_retryable(tmp_path):
         database_available=False,
         raw_log_library=library,
     )
+    select_anonymous(tab, 1)
     try:
         tab.set_connected(True)
         tab.start_channel(1)
@@ -299,6 +311,7 @@ def test_battery_operation_tab_scrolls_to_start_stop_controls_on_small_window(tm
         database_available=False,
         raw_log_library=RawLogLibrary(tmp_path / "raw_logs"),
     )
+    select_anonymous(tab, 1, 2)
     try:
         tab.resize(420, 260)
         tab.show()
