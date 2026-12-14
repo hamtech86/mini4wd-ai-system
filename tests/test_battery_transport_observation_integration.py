@@ -158,7 +158,7 @@ class RaisingReadPort(FakeSerialPort):
     def readline(self):
         if self.failure_point == "readline":
             raise OSError("simulated USB serial disconnect")
-        return b"unused\\r\\n"
+        return b"unused\r\n"
 
 
 def test_battery_serial_records_interruption_for_in_waiting_exception(tmp_path, monkeypatch):
