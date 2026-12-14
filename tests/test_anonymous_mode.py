@@ -40,7 +40,7 @@ def select_anonymous(tab, *channels):
 
 
 def test_battery_anonymous_mode_allows_instance_free_channel_and_saves_rawlog(tmp_path):
-    qapp()
+    app = qapp()
     transport = FakeBatteryTransport()
     library = RawLogLibrary(tmp_path / "raw_logs")
     tab = BatteryTab(
@@ -84,7 +84,7 @@ def test_battery_anonymous_mode_allows_instance_free_channel_and_saves_rawlog(tm
 
 
 def test_battery_anonymous_mode_preserves_incomplete_rawlog_on_disconnect(tmp_path):
-    qapp()
+    app = qapp()
     transport = FakeBatteryTransport()
     library = RawLogLibrary(tmp_path / "raw_logs")
     tab = BatteryTab(
@@ -186,7 +186,7 @@ def test_mainui_starts_anonymous_mode_for_incomplete_schema_without_migrating_it
         def set_connected(self, connected):
             self.connected = connected
 
-    qapp()
+    app = qapp()
     database = tmp_path / "incomplete.db"
     sqlite3.connect(database).close()
     monkeypatch.setenv(DB_PATH_ENV, str(database))
@@ -213,7 +213,7 @@ def test_mainui_starts_anonymous_mode_for_incomplete_schema_without_migrating_it
 
 
 def test_battery_anonymous_mode_simultaneous_channels_save_separate_rawlogs(tmp_path):
-    qapp()
+    app = qapp()
     transport = FakeBatteryTransport()
     library = RawLogLibrary(tmp_path / "raw_logs")
     tab = BatteryTab(
@@ -267,7 +267,7 @@ def test_anonymous_rawlog_save_failure_remains_retryable(tmp_path):
         def __getattr__(self, name):
             return getattr(self.library, name)
 
-    qapp()
+    app = qapp()
     transport = FakeBatteryTransport()
     library = FlakyLibrary(tmp_path / "raw_logs")
     tab = BatteryTab(
@@ -304,7 +304,7 @@ def test_battery_operation_tab_scrolls_to_start_stop_controls_on_small_window(tm
     from PyQt5.QtCore import QPoint
     from PyQt5.QtWidgets import QScrollArea
 
-    qapp()
+    app = qapp()
     tab = BatteryTab(
         db_path=None,
         transport=FakeBatteryTransport(),

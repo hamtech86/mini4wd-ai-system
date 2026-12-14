@@ -33,7 +33,7 @@ def test_main_database_unavailable_status_does_not_claim_anonymous():
 
 
 def test_battery_anonymous_requires_explicit_instance_selection(tmp_path):
-    _qapp()
+    app = _qapp()
     transport = _Transport()
     transport.connected = True
     tab = BatteryTab(
@@ -61,7 +61,7 @@ def test_battery_anonymous_requires_explicit_instance_selection(tmp_path):
 
 
 def test_battery_database_tab_stays_visible_when_unavailable(tmp_path):
-    _qapp()
+    app = _qapp()
     tab = BatteryTab(
         db_path=tmp_path / "not-created.db",
         transport=_Transport(),
@@ -76,7 +76,7 @@ def test_battery_database_tab_stays_visible_when_unavailable(tmp_path):
 
 
 def test_battery_ch1_anonymous_selection_does_not_select_ch2(tmp_path):
-    _qapp()
+    app = _qapp()
     transport = _Transport()
     transport.connected = True
     tab = BatteryTab(
