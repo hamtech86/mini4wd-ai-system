@@ -34,6 +34,7 @@ class BatterySerial:
         self.transport_observation_store = None
         self._observation_writer = None
         self._observation_pending = False
+        self.interrupted = False
 
     def set_transport_observation_store(self, store):
         """Inject an already-validated G2 store before opening the serial port."""
@@ -71,6 +72,7 @@ class BatterySerial:
                 )
             self.connected = True
             self._observation_pending = False
+            self.interrupted = False
             self.last_error = ""
             return True
         except Exception as exc:
@@ -110,6 +112,7 @@ class BatterySerial:
             finally:
                 self.serial = None
         self.connected = False
+        self.interrupted = False
         self.last_error = ""
         return True
     def send(self, command):
@@ -121,6 +124,24 @@ class BatterySerial:
         return self.send("STARTALL" if channel is None else f"START{int(channel)}")
     def stop(self, channel=None):
         return self.send("STOPALL" if channel is None else f"STOP{int(channel)}")
+    def _mark_interrupted(self, exc):
+        """Latch a physical/read-side interruption and record it before shutdown."""
+        if self.interrupted:
+            return
+        self.interrupted = True
+        reason = f"{type(exc).__name__}: {exc}"
+        self.last_error = f"Battery serial interrupted: {reason}"
+        if self._observation_writer is not None:
+            try:
+                self._observation_writer.record_interruption(reason)
+            except Exception as observation_exc:
+                # Writer retains the exact INTERRUPTED event for ordered retry.
+                self._observation_pending = True
+                self.last_error = (
+                    f"{self.last_error}; G2 interruption record pending: "
+                    f"{type(observation_exc).__name__}: {observation_exc}"
+                )
+
     def read_lines(self):
         if not self.connected or not self.serial:
             return []
@@ -131,12 +152,24 @@ class BatterySerial:
             try:
                 self._observation_writer.retry_pending()
                 self._observation_pending = False
-                self.last_error = ""
+                if not self.interrupted:
+                    self.last_error = ""
             except Exception as exc:
                 self.last_error = f"G2 observation retry pending: {type(exc).__name__}: {exc}"
                 return lines
-        while self.serial.in_waiting:
-            raw = self.serial.readline()
+        # An interrupted reader is latched until explicit operator disconnect.
+        # Even after its INTERRUPTED event is retried, never resume reads on the
+        # same possibly-dead serial handle.
+        if self.interrupted:
+            return lines
+        while True:
+            try:
+                if not self.serial.in_waiting:
+                    break
+                raw = self.serial.readline()
+            except Exception as exc:
+                self._mark_interrupted(exc)
+                return lines
             if self._observation_writer is not None:
                 try:
                     # Store exact host-read bytes before decoding, filtering, or
