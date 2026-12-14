@@ -7,7 +7,7 @@ registered as benchmark results.
 import sqlite3
 import uuid
 from datetime import datetime
-from PyQt5.QtCore import QTimer
+from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox, QLabel, QPushButton, QComboBox, QTabWidget, QScrollArea, QMessageBox
 from battery_system.serial import BatterySerial
 from raw_log_library import RawLog, RawLogLibrary
