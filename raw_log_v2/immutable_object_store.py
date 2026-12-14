@@ -245,3 +245,16 @@ class ImmutableObjectStore:
             return b"".join(chunks)
         finally:
             os.close(fd)
+
+    def iter_content_hashes(self) -> tuple[str, ...]:
+        """List canonical object hashes in the verified store root.
+
+        This read-only inventory supports reconstruction of immutable event
+        envelopes. Staging files and non-hash names are deliberately ignored.
+        """
+        with self._verified_root_fd() as root_fd:
+            names = os.listdir(root_fd)
+            hashes = sorted(name for name in names if _HASH_RE.fullmatch(name))
+            for name in hashes:
+                self._read_verified_at(root_fd, name)
+            return tuple(hashes)

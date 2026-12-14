@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import pytest
+
+from raw_log_v2.immutable_object_store import ImmutableObjectStore
+from raw_log_v2.transport_observation_store import (
+    PendingObservationError,
+    TransportObservationError,
+    TransportObservationWriter,
+    read_transport_stream,
+)
+
+
+def test_identical_bytes_are_one_payload_object_but_two_observations(tmp_path):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    first = writer.record_bytes(b"same\r\nbytes")
+    second = writer.record_bytes(b"same\r\nbytes")
+    writer.close()
+
+    assert first.payload_hash == hashlib.sha256(b"same\r\nbytes").hexdigest()
+    assert first.payload_locator == second.payload_locator
+    assert first.observation_id != second.observation_id
+    assert first.event_locator != second.event_locator
+    assert first.ordinal + 1 == second.ordinal
+    assert store.get_bytes(first.payload_locator) == b"same\r\nbytes"
+    snapshot = read_transport_stream(store, writer.stream_id)
+    received = [e for e in snapshot.events if e["event_type"] == "BYTES_RECEIVED"]
+    assert len(received) == 2
+    assert [e["ordinal"] for e in received] == [1, 2]
+    assert len({e["observation_id"] for e in received}) == 2
+    assert snapshot.complete
+
+
+def test_order_gap_interruption_and_empty_read_are_reconstructed(tmp_path):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    writer.record_bytes(b"first")
+    writer.record_gap("serial reconnect detected")
+    writer.record_bytes(b"")
+    writer.record_interruption("serial port disconnected")
+    writer.record_bytes(b"last")
+    writer.close()
+
+    snapshot = read_transport_stream(store, writer.stream_id)
+    assert [e["event_type"] for e in snapshot.events] == [
+        "STREAM_OPENED", "BYTES_RECEIVED", "GAP", "BYTES_RECEIVED",
+        "INTERRUPTED", "BYTES_RECEIVED", "STREAM_CLOSED",
+    ]
+    empty = snapshot.events[3]
+    assert empty["byte_length"] == 0
+    assert store.get_bytes(empty["payload_locator"]) == b""
+    assert snapshot.missing_ordinals == ()
+    assert snapshot.complete
+
+
+def test_failed_persistence_blocks_later_events_and_retry_is_idempotent(tmp_path, monkeypatch):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    real_put = store.put_bytes
+    calls = {"count": 0}
+
+    def fail_event_envelope_once(payload):
+        calls["count"] += 1
+        # call 1 is payload; call 2 is its event envelope
+        if calls["count"] == 2:
+            raise OSError("injected event-envelope failure")
+        return real_put(payload)
+
+    monkeypatch.setattr(store, "put_bytes", fail_event_envelope_once)
+    with pytest.raises(PendingObservationError) as caught:
+        writer.record_bytes(b"retry me")
+    pending_writer = caught.value.writer
+
+    with pytest.raises(PendingObservationError):
+        pending_writer.record_bytes(b"must wait")
+
+    monkeypatch.setattr(store, "put_bytes", real_put)
+    retried = pending_writer.retry_pending()
+    assert retried.ordinal == 1
+    assert retried.payload_hash == hashlib.sha256(b"retry me").hexdigest()
+    closed = pending_writer.close()
+    assert closed.ordinal == 2
+
+    snapshot = read_transport_stream(store, writer.stream_id)
+    received = [e for e in snapshot.events if e["event_type"] == "BYTES_RECEIVED"]
+    assert len(received) == 1
+    assert received[0]["observation_id"] == retried.observation_id
+    assert snapshot.complete
+
+
+def test_failed_payload_publication_can_be_retried_without_new_observation(tmp_path, monkeypatch):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    real_put = store.put_bytes
+    failed = {"done": False}
+
+    def fail_once(payload):
+        if payload == b"payload" and not failed["done"]:
+            failed["done"] = True
+            raise OSError("injected payload failure")
+        return real_put(payload)
+
+    monkeypatch.setattr(store, "put_bytes", fail_once)
+    with pytest.raises(PendingObservationError):
+        writer.record_bytes(b"payload")
+    monkeypatch.setattr(store, "put_bytes", real_put)
+    receipt = writer.retry_pending()
+    writer.close()
+    assert store.get_bytes(receipt.payload_locator) == b"payload"
+    assert read_transport_stream(store, writer.stream_id).complete
+
+
+def test_unclosed_stream_is_reported_incomplete(tmp_path):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    writer.record_bytes(b"received")
+    snapshot = read_transport_stream(store, writer.stream_id)
+    assert not snapshot.closed
+    assert not snapshot.complete
+
+
+def test_restart_uses_new_stream_identity(tmp_path):
+    store = ImmutableObjectStore(tmp_path)
+    first = TransportObservationWriter(store)
+    first.record_bytes(b"before restart")
+    second = TransportObservationWriter(store)
+    second.record_bytes(b"after restart")
+    second.close()
+    assert first.stream_id != second.stream_id
+    assert read_transport_stream(store, first.stream_id).complete is False
+    assert read_transport_stream(store, second.stream_id).complete is True
+
+
+def test_gap_and_interruption_require_explicit_reason(tmp_path):
+    writer = TransportObservationWriter(ImmutableObjectStore(tmp_path))
+    with pytest.raises(ValueError):
+        writer.record_gap("")
+    with pytest.raises(ValueError):
+        writer.record_interruption("  ")
+
+
+def test_closed_stream_rejects_more_events(tmp_path):
+    writer = TransportObservationWriter(ImmutableObjectStore(tmp_path))
+    writer.close()
+    with pytest.raises(TransportObservationError):
+        writer.record_bytes(b"late")
