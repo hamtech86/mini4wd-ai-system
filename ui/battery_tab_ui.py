@@ -30,7 +30,7 @@ class BatteryTab(QWidget):
         self.transport = transport or BatterySerial()
         self._transport_interruption_handled = False
         # Injected only after the existing G2 root passes read-only startup checks.
-        # The Producer writer remains inactive until the byte-level lifecycle is wired.
+        # BatterySerial opens its observation writer when the serial connection starts.
         self.transport_observation_store = transport_observation_store
         if self.transport_observation_store is not None and hasattr(
                 self.transport, "set_transport_observation_store"):
