@@ -168,6 +168,7 @@ class BatteryTab(QWidget):
         self.database_unavailable_reason.setWordWrap(True)
         db_layout.addWidget(self.database_unavailable_reason)
         db_button = QPushButton("OPEN BATTERY INSTANCE / RESULT DATABASE")
+        db_button.setObjectName("battery_open_database")
         db_button.clicked.connect(self.open_database)
         db_button.setEnabled(self.database_available)
         if not self.database_available:
