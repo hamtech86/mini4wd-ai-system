@@ -28,6 +28,7 @@ class BatteryTab(QWidget):
         self.anonymous_mode = not self.database_available
         self.db_path = str(resolve_database_path(db_path, required_tables=("battery_model", "battery_instance", "battery_benchmark_result"))) if self.database_available else None
         self.transport = transport or BatterySerial()
+        self._transport_interruption_handled = False
         # Injected only after the existing G2 root passes read-only startup checks.
         # The Producer writer remains inactive until the byte-level lifecycle is wired.
         self.transport_observation_store = transport_observation_store
@@ -214,6 +215,7 @@ class BatteryTab(QWidget):
     def set_connected(self, connected):
         self._set_controls_enabled(connected)
         if connected:
+            self._transport_interruption_handled = False
             self.timer.start()
         else:
             self.timer.stop()
@@ -363,6 +365,34 @@ class BatteryTab(QWidget):
             self._status(ch, "STOPPING")
 
     def poll_serial(self):
+        if getattr(self.transport, "interrupted", False):
+            if not self._transport_interruption_handled:
+                self._transport_interruption_handled = True
+                # Stop UI polling and preserve active Anonymous captures as
+                # incomplete; the serial handle remains available for explicit
+                # operator disconnect and G2 close/retry.
+                self.set_connected(False)
+                for ch in (1, 2):
+                    self.latest_status[ch] = "ERROR"
+                    self.status_labels[f"CH{ch}"].setText(
+                        f"CH{ch}: SERIAL INTERRUPTED"
+                    )
+                    self.result_labels[f"CH{ch}"].setText(
+                        f"CH{ch} Result: SERIAL INTERRUPTED / DB登録不可"
+                    )
+                self.status_labels["ALL"].setText(
+                    "ALL: SERIAL INTERRUPTED / DISCONNECT REQUIRED"
+                )
+                parent = self.parent()
+                if parent is not None and hasattr(parent, "battery_serial_status"):
+                    parent.battery_serial_status.setText(
+                        "BATTERY: INTERRUPTED / DISCONNECT REQUIRED"
+                    )
+                if parent is not None and hasattr(parent, "_log_event"):
+                    parent._log_event(
+                        f"Battery serial interrupted: {self.transport.last_error}"
+                    )
+            return
         for line in self.transport.read_lines():
             raw_line = line
             text = line.strip()
