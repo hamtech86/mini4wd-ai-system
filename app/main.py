@@ -9,8 +9,9 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from database.path_resolver import configure_shared_database_path, connect_database
 # Resolve once before UI modules construct their database-backed windows.
-# Explicit MINI4WD_DB_PATH remains authoritative; the default is the main
-# checkout's database/mini4wd.db shared by linked Git worktrees.
+# Explicit MINI4WD_DB_PATH is authoritative. Linked Git worktrees share their
+# common checkout path; an independent clone defaults to its own DB, so an
+# operator who intends to use another checkout's DB must set the env var.
 configure_shared_database_path(PROJECT_ROOT)
 
 from PyQt5.QtCore import Qt
@@ -73,6 +74,13 @@ class MainWindow(BaseMainWindow):
             except Exception as exc:
                 self.g2_store_init_error = f"{type(exc).__name__}: {exc}"
         self._build_recipe_sequence_panel(); self._build_integrated_ui()
+        if self.database_available:
+            self._log_event(f"Database available: {self.db_path}")
+        else:
+            self._log_event(
+                "Database unavailable; no fallback database was selected. "
+                f"Set MINI4WD_DB_PATH to the intended absolute existing DB. Detail: {self.database_error}"
+            )
         self._log_event(self.g2_root_diagnostic.local_message())
         if self.g2_object_store is None:
             detail = f" Store construction failed: {self.g2_store_init_error}" if self.g2_store_init_error else ""
