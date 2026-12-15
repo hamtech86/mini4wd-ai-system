@@ -70,17 +70,8 @@ class MainWindow(QMainWindow):
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.refresh_runtime)
         self.setWindowTitle("MINI4WD AI SYSTEM - MOTOR BREAKIN V3")
-        screen = QApplication.primaryScreen()
-        available = screen.availableGeometry() if screen is not None else None
-        if available is None:
-            self.resize(700, 1080)
-            self.setMinimumSize(620, 600)
-        else:
-            self.resize(min(700, available.width()), min(1080, available.height()))
-            self.setMinimumSize(
-                min(620, available.width()),
-                min(600, available.height()),
-            )
+        self.resize(700, 1080)
+        self.setMinimumSize(620, 600)
         self.build_ui()
         if not self.database_available:
             self.manager.setEnabled(False)
