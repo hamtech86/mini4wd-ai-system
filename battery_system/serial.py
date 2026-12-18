@@ -142,7 +142,12 @@ class BatterySerial:
                     f"{type(observation_exc).__name__}: {observation_exc}"
                 )
 
-    def read_lines(self):
+    def read_lines(self, max_lines=None):
+        # None preserves the legacy unbounded-drain behavior. Worker callers
+        # should pass a finite limit to keep each polling turn bounded.
+        if max_lines is not None:
+            if isinstance(max_lines, bool) or not isinstance(max_lines, int) or max_lines < 0:
+                raise ValueError("max_lines must be a non-negative integer or None")
         if not self.connected or not self.serial:
             return []
         lines = []
@@ -162,11 +167,14 @@ class BatterySerial:
         # same possibly-dead serial handle.
         if self.interrupted:
             return lines
-        while True:
+        read_count = 0
+        while max_lines is None or read_count < max_lines:
             try:
                 if not self.serial.in_waiting:
                     break
                 raw = self.serial.readline()
+                # Count every host read, including empty byte observations.
+                read_count += 1
             except Exception as exc:
                 self._mark_interrupted(exc)
                 return lines
