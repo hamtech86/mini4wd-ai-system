@@ -219,9 +219,9 @@ class BatterySerial:
         if not line.startswith("DATA,"):
             return None
 
-        # Reject actual NUL bytes and escaped textual NUL markers.
-        # The original line is preserved separately by RawLog.
-        if chr(0) in line or r"\x00" in line:
+        # Reject both actual NUL bytes and escaped textual NUL markers.
+        # RawLog retains the original bytes/line independently for diagnosis.
+        if "\x00" in line or r"\x00" in line:
             return None
 
         try:
@@ -251,31 +251,3 @@ class BatterySerial:
             state=state,
             raw=line,
         )
-
-    def parse_data(line):
-        if not line.startswith("DATA,"):
-            return None
-        # Damaged/noisy serial input may contain actual NUL bytes or
-        # their escaped textual representation.
-        # Keep the original line for RawLog and reject contaminated DATA.
-        if chr(0) in line or "\x00" in line:
-            return None
-
-        try:
-            fields = next(csv.reader(io.StringIO(line)))
-        except csv.Error:
-            return None
-        if len(fields) < 10:
-            return None
-        try:
-            channel = int(fields[2].strip().upper().replace("CH", ""))
-            elapsed_ms = float(fields[3])
-            current = float(fields[4])
-            voltage = float(fields[5])
-            pwm = int(float(fields[7]))
-            state = fields[9].strip() or "--"
-        except (ValueError, IndexError):
-            return None
-        return BatterySample(channel=channel, voltage=voltage, current=current,
-                             pwm=pwm, elapsed_sec=elapsed_ms / 1000.0,
-                             state=state, raw=line)
