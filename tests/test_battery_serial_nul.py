@@ -1,8 +1,13 @@
 from battery_system.serial import BatterySerial
 
 
-def test_parse_data_rejects_nul_contaminated_line_without_exception():
-    line = "DATA,1,CH1,1000,2.5,1.2,0,255,0,RUN\\x00"
+def test_parse_data_rejects_actual_nul_byte_without_exception():
+    line = "DATA,1,CH1,1000,2.5,1.2,0,255,0,RUN\x00"
+    assert BatterySerial.parse_data(line) is None
+
+
+def test_parse_data_rejects_escaped_nul_marker_without_exception():
+    line = r"DATA,1,CH1,1000,2.5,1.2,0,255,0,RUN\x00"
     assert BatterySerial.parse_data(line) is None
 
 
