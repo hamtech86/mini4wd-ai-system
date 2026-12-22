@@ -138,6 +138,10 @@ class BatterySerialWorker(QObject):
                 message = "Battery transport is not connected"
             elif action == "START" and self._batch_processing_failed:
                 message = "START rejected: GUI batch processing failure; disconnect and reconnect required"
+            elif action == "START" and self._interrupted_latched:
+                message = "START rejected: serial interruption is latched; disconnect and reconnect required"
+            elif action == "START" and self._batch_pending:
+                message = "START rejected: received telemetry batch is awaiting GUI acknowledgement"
             elif action == "START":
                 success = bool(self._transport.start(channel))
             elif action == "STOP":
@@ -366,5 +370,8 @@ class BatterySerialWorker(QObject):
             self._interrupted_latched = True
             if self._timer is not None:
                 self._timer.stop()
-            self.state_changed.emit("WORKER_READ_ERROR")
+            # Treat an unexpected reader exception exactly like a transport
+            # interruption: stop accepting START and require explicit
+            # disconnect/reconnect before the reader can resume.
+            self.state_changed.emit("INTERRUPTED")
             self.worker_error.emit(f"Battery read failed: {exc}")
