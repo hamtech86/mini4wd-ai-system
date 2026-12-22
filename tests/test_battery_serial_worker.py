@@ -119,6 +119,54 @@ def test_worker_reads_bounded_batch_and_waits_for_ack():
     assert len(batches) == 2
 
 
+def test_worker_start_is_rejected_while_gui_batch_is_pending_but_stop_is_allowed():
+    worker, fake = make_worker()
+    worker.connect_serial()
+    worker._poll()
+
+    assert worker._batch_pending is True
+    results = QSignalSpy(worker.command_result)
+
+    worker.start_channel(2)
+    assert ("START", 2) not in fake.commands
+    assert results[-1][0:3] == ["START", 2, False]
+    assert "awaiting GUI acknowledgement" in results[-1][3]
+
+    # STOP remains available as the recovery/safety command.
+    worker.stop_channel(2)
+    assert ("STOP", 2) in fake.commands
+    assert results[-1][0:3] == ["STOP", 2, True]
+
+
+def test_unexpected_read_exception_latches_interruption_and_blocks_start():
+    worker, fake = make_worker()
+    worker.connect_serial()
+
+    def fail_read(max_lines=None):
+        raise OSError("simulated reader failure")
+
+    fake.read_lines = fail_read
+    states = QSignalSpy(worker.state_changed)
+    errors = QSignalSpy(worker.worker_error)
+    results = QSignalSpy(worker.command_result)
+
+    worker._poll()
+
+    assert worker._interrupted_latched is True
+    assert worker._timer.isActive() is False
+    assert "INTERRUPTED" in [entry[0] for entry in states]
+    assert errors[-1][0] == "Battery read failed: simulated reader failure"
+
+    worker.start_channel(1)
+    assert ("START", 1) not in fake.commands
+    assert results[-1][0:3] == ["START", 1, False]
+    assert "interruption is latched" in results[-1][3]
+
+    worker.stop_channel(1)
+    assert ("STOP", 1) in fake.commands
+    assert results[-1][0:3] == ["STOP", 1, True]
+
+
 def test_worker_start_stop_commands_report_results():
     worker, fake = make_worker()
     worker.connect_serial()
