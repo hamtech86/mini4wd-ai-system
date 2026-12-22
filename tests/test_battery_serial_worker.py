@@ -80,6 +80,17 @@ def make_worker():
     return worker, fake
 
 
+def test_worker_default_batch_limit_bounds_stop_command_queue_delay():
+    fake = FakeTransport()
+    worker = BatterySerialWorker(transport_factory=lambda: fake)
+    worker.connect_serial()
+
+    worker._poll()
+
+    assert fake.read_limits == [8]
+    assert worker._batch_pending is True
+
+
 def test_worker_constructs_transport_and_injects_store_on_connect():
     worker, fake = make_worker()
     states = QSignalSpy(worker.state_changed)
