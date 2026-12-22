@@ -23,7 +23,7 @@ class BatterySerialWorker(QObject):
         transport_observation_store=None,
         transport_factory=None,
         poll_interval_ms=50,
-        max_lines_per_batch=32,
+        max_lines_per_batch=8,
     ):
         super().__init__()
 
