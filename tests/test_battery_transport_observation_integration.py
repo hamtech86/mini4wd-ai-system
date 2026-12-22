@@ -291,3 +291,60 @@ def test_interruption_retry_does_not_resume_serial_reads(monkeypatch):
     assert port.in_waiting_calls == first_read_count
     assert transport.disconnect() is True
     assert not transport.connected
+
+
+
+def test_serial_close_failure_retries_without_reclosing_g2_writer(monkeypatch):
+    class CloseOncePort(FakeSerialPort):
+        def __init__(self):
+            super().__init__()
+            self.close_calls = 0
+
+        def close(self):
+            self.close_calls += 1
+            if self.close_calls == 1:
+                raise OSError("simulated serial close failure")
+            self.closed = True
+
+    port = CloseOncePort()
+    monkeypatch.setattr(
+        battery_serial_module, "serial", SimpleNamespace(Serial=lambda *a, **k: port)
+    )
+
+    class CloseCountingWriter:
+        def __init__(self, store):
+            self.stream_id = "test-stream"
+            self.close_calls = 0
+
+        def close(self):
+            self.close_calls += 1
+
+    writer_holder = []
+
+    def make_writer(store):
+        writer = CloseCountingWriter(store)
+        writer_holder.append(writer)
+        return writer
+
+    monkeypatch.setattr(
+        battery_serial_module, "TransportObservationWriter", make_writer
+    )
+
+    transport = BatterySerial()
+    transport.set_transport_observation_store(object())
+    assert transport.connect()
+
+    writer = writer_holder[0]
+    assert transport.disconnect() is False
+    assert transport.connected is True
+    assert transport.serial is port
+    assert transport._serial_close_pending is True
+    assert writer.close_calls == 1
+    assert port.close_calls == 1
+
+    assert transport.disconnect() is True
+    assert transport.connected is False
+    assert transport.serial is None
+    assert transport._serial_close_pending is False
+    assert writer.close_calls == 1
+    assert port.close_calls == 2

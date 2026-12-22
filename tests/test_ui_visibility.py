@@ -4,6 +4,7 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtCore import Qt
+from PyQt5 import sip
 from PyQt5.QtWidgets import QApplication, QPushButton, QScrollArea
 
 
@@ -23,6 +24,8 @@ def test_base_main_window_preserves_confirmed_initial_size():
         assert window.minimumSize().height() == 600
     finally:
         window.close()
+        app.processEvents()
+        sip.delete(window)
 
 
 def test_battery_operation_controls_are_present_and_scroll_reachable():
@@ -94,3 +97,5 @@ def test_integrated_main_window_keeps_operator_controls_in_composition(monkeypat
         assert window.minimumSize().height() == 600
     finally:
         window.close()
+        app.processEvents()
+        sip.delete(window)

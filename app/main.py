@@ -20,7 +20,7 @@ from loguru import logger
 import ui.main_window as base_ui
 from ui.main_window import MainWindow as BaseMainWindow
 from communication.serial_controller import SerialController
-from battery_system.serial import BatterySerial
+from workers.battery_serial_bridge import BatterySerialBridge
 from app.application_builder import ApplicationBuilder
 from app.g2_object_store_config import (
     create_existing_g2_object_store,
@@ -57,6 +57,8 @@ class MainWindow(BaseMainWindow):
             context.update(database_available=False, db_path=None,
                            database_error=f"{type(exc).__name__}: {exc}")
         super().__init__(context)
+        self._battery_shutdown_requested = False
+        self._battery_close_ready = False
         self._stop_latched = False
         self._arm_accepted = False
         self._run_completed_normally = False
@@ -64,7 +66,7 @@ class MainWindow(BaseMainWindow):
         self.recipe_engine=RecipeEngine(str(PROJECT_ROOT / "config" / "breakin_recipes.yaml"))
         self._extract_motor_page(); self._build_estimated_result_panel()
         install_raw_log_paste_ui(self)
-        self.battery_serial_controller = context.get("battery_serial_controller") if context else None
+        self.battery_serial_controller = None  # BatterySerial is owned by the worker thread.
         self.g2_root_diagnostic = diagnose_g2_object_store_root()
         self.g2_object_store = None
         self.g2_store_init_error = None
@@ -73,7 +75,43 @@ class MainWindow(BaseMainWindow):
                 self.g2_object_store = create_existing_g2_object_store(self.g2_root_diagnostic)
             except Exception as exc:
                 self.g2_store_init_error = f"{type(exc).__name__}: {exc}"
+        # Construct the GUI bridge before BatteryTab so the tab is created
+        # in worker mode and never owns a GUI-thread serial transport.
+        self.battery_serial_bridge = BatterySerialBridge(
+            transport_observation_store=self.g2_object_store,
+            parent=self,
+        )
         self._build_recipe_sequence_panel(); self._build_integrated_ui()
+        self.battery_serial_bridge.connected_changed.connect(
+            self._battery_worker_connected_changed
+        )
+        self.battery_serial_bridge.state_changed.connect(
+            self._battery_worker_state_changed
+        )
+        self.battery_serial_bridge.disconnect_result.connect(
+            self._battery_worker_disconnect_result
+        )
+        self.battery_serial_bridge.worker_error.connect(
+            self._battery_worker_error
+        )
+        self.battery_serial_bridge.thread_finished.connect(
+            self._battery_worker_thread_finished
+        )
+        battery_lines_handler = getattr(
+            self.battery_tab, "handle_worker_lines", None
+        )
+        if callable(battery_lines_handler):
+            self.battery_serial_bridge.lines_received.connect(
+                battery_lines_handler
+            )
+
+        battery_command_handler = getattr(
+            self.battery_tab, "handle_worker_command_result", None
+        )
+        if callable(battery_command_handler):
+            self.battery_serial_bridge.command_result.connect(
+                battery_command_handler
+            )
         if self.database_available:
             self._log_event(f"Database available: {self.db_path}")
         else:
@@ -143,7 +181,7 @@ class MainWindow(BaseMainWindow):
         self.battery_connect.clicked.connect(self.connect_battery_serial); self.battery_disconnect.clicked.connect(self.disconnect_battery_serial)
         row.addWidget(self.motor_serial_status,0,0); row.addWidget(self.motor_connect,0,1); row.addWidget(self.motor_disconnect,0,2); row.addWidget(self.motor_arm,0,3); row.addWidget(self.battery_serial_status,1,0); row.addWidget(self.battery_connect,1,1); row.addWidget(self.battery_disconnect,1,2)
         root_layout.addWidget(device_box)
-        tabs=QTabWidget(); tabs.addTab(old_central,"MOTOR BREAK-IN"); self.battery_tab=BatteryTab(self.db_path,transport=self.battery_serial_controller,parent=self,database_available=self.database_available,transport_observation_store=self.g2_object_store); tabs.addTab(self.battery_tab,"BATTERY"); root_layout.addWidget(tabs,1); self._build_ui_log_panel(root_layout); self.setCentralWidget(root)
+        tabs=QTabWidget(); tabs.addTab(old_central,"MOTOR BREAK-IN"); self.battery_tab=BatteryTab(self.db_path,transport=None,parent=self,database_available=self.database_available,transport_observation_store=self.g2_object_store,worker_bridge=getattr(self,"battery_serial_bridge",None)); tabs.addTab(self.battery_tab,"BATTERY"); root_layout.addWidget(tabs,1); self._build_ui_log_panel(root_layout); self.setCentralWidget(root)
 
     BENCHMARK_PRESETS = UI_BENCHMARK_PRESETS
 
@@ -458,35 +496,212 @@ class MainWindow(BaseMainWindow):
         self._log_event("Motor serial disconnected. Software STOP is not physical-stop confirmation.")
 
     def connect_battery_serial(self):
-        controller=self.battery_serial_controller
-        if controller is None: QMessageBox.warning(self,"Battery Connection","Battery serial controller is not available."); return
-        if controller.connected:return
-        if not controller.connect():self.battery_serial_status.setText("BATTERY: CONNECTION FAILED  /dev/ttyUSB0");return
-        self.battery_serial_status.setText("BATTERY: CONNECTED  /dev/ttyUSB0 @ 57600");self.battery_connect.setEnabled(False);self.battery_disconnect.setEnabled(True);self.battery_tab.set_connected(True)
+        bridge = getattr(self, "battery_serial_bridge", None)
+        if bridge is None:
+            QMessageBox.warning(
+                self, "Battery Connection",
+                "Battery serial worker is not available."
+            )
+            return
+        if self.battery_tab._connected:
+            return
+        self.battery_connect.setEnabled(False)
+        self.battery_disconnect.setEnabled(False)
+        self.battery_serial_status.setText(
+            "BATTERY: CONNECTING /dev/ttyUSB0 @ 57600"
+        )
+        bridge.connect_serial()
 
     def disconnect_battery_serial(self):
-        controller=self.battery_serial_controller
-        if controller is not None:
-            try:
-                controller.stop()
-            except Exception:
-                logger.exception("Failed to send Battery STOP before disconnect")
-            try:
-                disconnected = controller.disconnect()
-            except Exception:
-                logger.exception("Failed to disconnect battery serial")
-                disconnected = False
-            if disconnected is False:
-                QMessageBox.warning(
-                    self, "Battery G2 Storage",
-                    "G2への受信記録を確定できませんでした。接続とWriterを保持しています。"
-                    "保存先を確認してから再度切断してください。"
-                )
-                return
-        self.battery_serial_status.setText("BATTERY: DISCONNECTED  /dev/ttyUSB0")
-        self.battery_connect.setEnabled(True)
+        bridge = getattr(self, "battery_serial_bridge", None)
+        if bridge is None:
+            return
+        # A failed connect may still retain a BatterySerial instance or
+        # pending G2 Writer. Let the worker confirm and close that state.
         self.battery_disconnect.setEnabled(False)
-        self.battery_tab.set_connected(False)
+        self.battery_serial_status.setText(
+            "BATTERY: DISCONNECTING / STOP + G2 CLOSE PENDING"
+        )
+        accepted = bridge.disconnect_serial()
+        if not accepted:
+            self.battery_connect.setEnabled(False)
+            self.battery_disconnect.setEnabled(True)
+            self.battery_serial_status.setText(
+                "BATTERY: DISCONNECT REQUEST REJECTED / RETRY REQUIRED"
+            )
+            self._log_event(
+                "Battery disconnect request was rejected; connection and "
+                "G2 transport state are retained. Explicit retry required."
+            )
+
+    def _battery_worker_connected_changed(self, connected):
+        self.battery_tab.set_connected(bool(connected))
+        if connected:
+            self.battery_serial_status.setText(
+                "BATTERY: CONNECTED /dev/ttyUSB0 @ 57600"
+            )
+            self.battery_connect.setEnabled(False)
+            self.battery_disconnect.setEnabled(True)
+        else:
+            self.battery_serial_status.setText(
+                "BATTERY: DISCONNECTED /dev/ttyUSB0"
+            )
+            self.battery_connect.setEnabled(
+                not self._battery_shutdown_requested
+            )
+            self.battery_disconnect.setEnabled(False)
+
+    def _battery_worker_state_changed(self, state):
+        state = str(state)
+        if state == "SHUTDOWN_BLOCKED_CONNECTED":
+            # Bridge also clears its shutdown request. Restore the UI to a
+            # retryable state instead of leaving the window stuck closing.
+            self._battery_shutdown_requested = False
+            self._battery_close_ready = False
+            self.battery_serial_status.setText(
+                "BATTERY: SHUTDOWN BLOCKED / DISCONNECT REQUIRED"
+            )
+            self.battery_connect.setEnabled(False)
+            self.battery_disconnect.setEnabled(True)
+            self._log_event(
+                "Battery Worker shutdown was blocked because serial/G2 "
+                "resources remain retained. Explicit disconnect retry required."
+            )
+        elif state == "CONNECTION_FAILED":
+            self.battery_serial_status.setText(
+                "BATTERY: CONNECTION FAILED /dev/ttyUSB0"
+            )
+            self.battery_connect.setEnabled(
+                not self._battery_shutdown_requested
+            )
+            # The failed connect may have left a retryable G2 Writer.
+            self.battery_disconnect.setEnabled(True)
+        elif state == "INTERRUPTED":
+            self.battery_serial_status.setText(
+                "BATTERY: SERIAL INTERRUPTED / DISCONNECT REQUIRED"
+            )
+            self.battery_connect.setEnabled(False)
+            self.battery_disconnect.setEnabled(True)
+            self.battery_tab.handle_worker_interruption(
+                "Battery serial read interrupted; explicit disconnect required."
+            )
+        elif state == "BATCH_PROCESSING_FAILED":
+            self.battery_serial_status.setText(
+                "BATTERY: GUI BATCH PROCESSING FAILED / DISCONNECT REQUIRED"
+            )
+            self.battery_connect.setEnabled(False)
+            self.battery_disconnect.setEnabled(True)
+            self._log_event(
+                "Battery GUI batch processing failed; connection retained. "
+                "Explicit disconnect required."
+            )
+        elif state == "DISCONNECT_FAILED":
+            self.battery_serial_status.setText(
+                "BATTERY: DISCONNECT FAILED / CONNECTION RETAINED"
+            )
+            self.battery_connect.setEnabled(False)
+            self.battery_disconnect.setEnabled(True)
+
+    def _battery_worker_disconnect_result(self, disconnected, message):
+        if disconnected:
+            self.battery_tab.set_connected(False)
+            self.battery_serial_status.setText(
+                "BATTERY: DISCONNECTED /dev/ttyUSB0"
+            )
+            self.battery_connect.setEnabled(not self._battery_shutdown_requested)
+            self.battery_disconnect.setEnabled(False)
+            self._log_event(
+                "Battery serial disconnected; G2 stream closure confirmed."
+            )
+            if self._battery_shutdown_requested:
+                self.battery_serial_bridge.shutdown()
+        else:
+            self.battery_serial_status.setText(
+                "BATTERY: DISCONNECT FAILED / CONNECTION + G2 WRITER RETAINED"
+            )
+            self.battery_connect.setEnabled(False)
+            self.battery_disconnect.setEnabled(True)
+            if self._battery_shutdown_requested:
+                self._battery_shutdown_requested = False
+                self._log_event(
+                    "Application close deferred: Battery disconnect/G2 close was not confirmed."
+                )
+            QMessageBox.warning(
+                self,
+                "Battery Disconnect / G2 Storage",
+                "STOPまたはG2の切断記録を確定できませんでした。"
+                "接続とWriterを保持しています。再試行してください。\n"
+                + str(message),
+            )
+
+    def _battery_worker_thread_finished(self):
+        if not self._battery_shutdown_requested:
+            return
+        self._battery_close_ready = True
+        self.close()
+
+    def closeEvent(self, event):
+        if self._battery_close_ready:
+            event.accept()
+            return
+
+        bridge = getattr(self, "battery_serial_bridge", None)
+        if bridge is None:
+            event.accept()
+            return
+
+        if not bridge.thread.isRunning():
+            if not bridge._thread_started:
+                if not bridge.dispose_unstarted_worker():
+                    event.ignore()
+                    return
+            event.accept()
+            return
+
+        event.ignore()
+        if self._battery_shutdown_requested:
+            return
+
+        self._battery_shutdown_requested = True
+        if hasattr(self, "battery_connect"):
+            self.battery_connect.setEnabled(False)
+        if hasattr(self, "battery_disconnect"):
+            self.battery_disconnect.setEnabled(False)
+        if hasattr(self, "battery_serial_status"):
+            self.battery_serial_status.setText(
+                "BATTERY: APPLICATION CLOSING / DISCONNECT + G2 CLOSE PENDING"
+            )
+        self._log_event(
+            "Application close requested; waiting for Battery Worker disconnect and thread shutdown."
+        )
+        disconnect_accepted = bridge.disconnect_serial()
+        if disconnect_accepted:
+            return
+
+        # The worker may have stopped between the initial check and request.
+        if not bridge.thread.isRunning():
+            self._battery_close_ready = True
+            self.close()
+            return
+
+        # A live worker rejected the request. Do not assume the transport or
+        # G2 writer is closed; retain a safe state and allow explicit retry.
+        self._battery_shutdown_requested = False
+        if hasattr(self, "battery_connect"):
+            self.battery_connect.setEnabled(False)
+        if hasattr(self, "battery_disconnect"):
+            self.battery_disconnect.setEnabled(True)
+        if hasattr(self, "battery_serial_status"):
+            self.battery_serial_status.setText(
+                "BATTERY: DISCONNECT REQUEST REJECTED / RETRY REQUIRED"
+            )
+        self._log_event(
+            "Application close deferred: Battery disconnect request was rejected; "
+            "connection state and G2 writer are not assumed closed."
+        )
+
+    def _battery_worker_error(self, message):
+        self._log_event(f"Battery Worker: {message}")
 
     def _selected_motor_spec(self):
         if not self.database_available or not self.db_path:
@@ -966,7 +1181,6 @@ def build_application_context():
     return {
         "serial_controller": serial_controller,
         "breakin_controller": breakin_controller,
-        "battery_serial_controller": BatterySerial(),
     }
 
 

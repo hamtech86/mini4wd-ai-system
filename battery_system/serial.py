@@ -34,7 +34,18 @@ class BatterySerial:
         self.transport_observation_store = None
         self._observation_writer = None
         self._observation_pending = False
+        self._serial_close_pending = False
         self.interrupted = False
+
+    def has_retained_resources(self):
+        """Return True while any serial/G2 lifecycle resource remains open."""
+        return bool(
+            self.connected
+            or self.serial is not None
+            or self._observation_writer is not None
+            or self._observation_pending
+            or self._serial_close_pending
+        )
 
     def set_transport_observation_store(self, store):
         """Inject an already-validated G2 store before opening the serial port."""
@@ -109,8 +120,18 @@ class BatterySerial:
         if self.serial:
             try:
                 self.serial.close()
-            finally:
-                self.serial = None
+            except Exception as exc:
+                # G2 STREAM_CLOSED is already confirmed. Retain the serial
+                # handle and retry only physical close on the next attempt.
+                self._serial_close_pending = True
+                self.connected = True
+                self.last_error = (
+                    f"Serial port close failed: {type(exc).__name__}: {exc}"
+                )
+                return False
+            self.serial = None
+
+        self._serial_close_pending = False
         self.connected = False
         self.interrupted = False
         self.last_error = ""
@@ -197,7 +218,53 @@ class BatterySerial:
     def parse_data(line):
         if not line.startswith("DATA,"):
             return None
-        fields = next(csv.reader(io.StringIO(line)))
+
+        # Reject actual NUL bytes and escaped textual NUL markers.
+        # The original line is preserved separately by RawLog.
+        if chr(0) in line or r"\x00" in line:
+            return None
+
+        try:
+            fields = next(csv.reader(io.StringIO(line)))
+        except csv.Error:
+            return None
+
+        if len(fields) < 10:
+            return None
+
+        try:
+            channel = int(fields[2].strip().upper().replace("CH", ""))
+            elapsed_ms = float(fields[3])
+            current = float(fields[4])
+            voltage = float(fields[5])
+            pwm = int(float(fields[7]))
+            state = fields[9].strip() or "--"
+        except (ValueError, IndexError):
+            return None
+
+        return BatterySample(
+            channel=channel,
+            voltage=voltage,
+            current=current,
+            pwm=pwm,
+            elapsed_sec=elapsed_ms / 1000.0,
+            state=state,
+            raw=line,
+        )
+
+    def parse_data(line):
+        if not line.startswith("DATA,"):
+            return None
+        # Damaged/noisy serial input may contain actual NUL bytes or
+        # their escaped textual representation.
+        # Keep the original line for RawLog and reject contaminated DATA.
+        if chr(0) in line or "\x00" in line:
+            return None
+
+        try:
+            fields = next(csv.reader(io.StringIO(line)))
+        except csv.Error:
+            return None
         if len(fields) < 10:
             return None
         try:

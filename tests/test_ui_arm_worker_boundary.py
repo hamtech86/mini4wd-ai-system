@@ -7,6 +7,7 @@ SerialController's command path.
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt5 import sip
 from PyQt5.QtWidgets import QApplication, QWidget
 
 
@@ -127,3 +128,5 @@ def test_worker_boundary_requires_new_ui_arm_after_normal_completion(
         assert motor._active_arm_token == new_token
     finally:
         window.close()
+        app.processEvents()
+        sip.delete(window)
