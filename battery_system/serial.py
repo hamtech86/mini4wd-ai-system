@@ -252,6 +252,10 @@ class BatterySerial:
             elapsed_ms = int(elapsed_token)
         except (ValueError, OverflowError):
             return None, "invalid_elapsed"
+        # Arduino Uno's unsigned long is 32-bit; larger values cannot be
+        # emitted by the supported firmware and are treated as corrupt.
+        if elapsed_ms > 0xFFFFFFFF:
+            return None, "elapsed_out_of_range"
 
         import math
         try:
