@@ -1,20 +1,18 @@
-"""Shared Qt bootstrap for the test suite.
-
-Create QApplication before test modules import Qt worker helpers. A QCoreApplication
-created during collection cannot later be upgraded to QApplication, which breaks
-widget integration tests.
-"""
+"""Shared Qt application fixture for widget and worker integration tests."""
 import os
+
+import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-_QT_APP = None
 
-
-def pytest_configure(config):
-    global _QT_APP
+@pytest.fixture(scope="session", autouse=True)
+def qt_application():
+    # Initialize after test modules are imported, but before the first test.
+    # This prevents a module-level QCoreApplication from blocking QWidget tests.
     from PyQt5.QtWidgets import QApplication
 
-    _QT_APP = QApplication.instance()
-    if _QT_APP is None:
-        _QT_APP = QApplication([])
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    return app
