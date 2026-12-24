@@ -26,6 +26,8 @@ jobs:
 
   test-battery:
     runs-on: ubuntu-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,7 +44,8 @@ jobs:
             tests/test_battery_benchmark.py \
             tests/test_battery_benchmark_service.py \
             tests/test_battery_repository.py \
-            tests/test_battery_session_schema_migration.py
+            tests/test_battery_session_schema_migration.py \
+            tests/test_battery_serial_bridge.py
 
   test-raw-log-and-sequence:
     runs-on: ubuntu-latest
@@ -77,4 +80,4 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest pytest-timeout
       - name: Run full pytest suite (hardware serial scripts excluded)
-        run: python -m pytest -vv --timeout=60 --timeout-method=thread --durations=30 --ignore=serial_command_test.py --ignore=serial_test.py
+        run: python -m pytest -vv --timeout=60 --timeout-method=thread --durations=30 --ignore=serial_command_test.py --ignore=serial_test.py --ignore=tests/test_battery_serial_bridge.py
