@@ -298,9 +298,9 @@ def test_worker_batch_counts_rejected_v1_frames_and_keeps_valid_channel_data(
     tab = make_tab(tmp_path, bridge)
 
     try:
-        legacy = "DATA,BATTERY_DISCHARGER,0,0,0,STOP\\n"
+        legacy = "DATA,BATTERY_DISCHARGER,0,0,0,STOP\n"
         valid_ch2 = (
-            "DATA,BATTERY_DISCHARGER_V1,CH2,250,1.250,1.100,0,200,0,RUN\\n"
+            "DATA,BATTERY_DISCHARGER_V1,CH2,250,1.250,1.100,0,200,0,RUN\n"
         )
         tab.handle_worker_lines([legacy, valid_ch2])
 
