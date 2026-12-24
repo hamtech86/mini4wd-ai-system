@@ -169,6 +169,9 @@ def test_mainui_starts_in_anonymous_mode_without_database(monkeypatch):
         assert window.emergency_stop_fixed.isEnabled()
     finally:
         window.close()
+        import gc
+        del window
+        gc.collect()
 
 
 
@@ -204,6 +207,9 @@ def test_mainui_starts_anonymous_mode_for_incomplete_schema_without_migrating_it
         assert "ANONYMOUS MODE" not in window.database_mode_status.text()
     finally:
         window.close()
+        import gc
+        del window
+        gc.collect()
 
     with sqlite3.connect(f"file:{database}?mode=ro", uri=True) as db:
         tables = db.execute(
