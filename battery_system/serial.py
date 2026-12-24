@@ -6,6 +6,7 @@ implementation. The Arduino firmware/protocol is intentionally unchanged.
 from dataclasses import dataclass
 import csv
 import io
+from raw_log_v2.transport_observation_store import TransportObservationWriter
 try:
     import serial
 except ImportError:
@@ -30,27 +31,90 @@ class BatterySerial:
         self.serial = None
         self.connected = False
         self.last_error = ""
+        self.transport_observation_store = None
+        self._observation_writer = None
+        self._observation_pending = False
+        self.interrupted = False
+
+    def set_transport_observation_store(self, store):
+        """Inject an already-validated G2 store before opening the serial port."""
+        if self.connected:
+            raise RuntimeError("cannot change transport observation store while connected")
+        self.transport_observation_store = store
+
     def connect(self):
+        if self.connected:
+            return True
+        # If STREAM_OPENED could not be acknowledged during an earlier
+        # connection attempt, recover and close that incomplete reader stream
+        # before creating a new one. Never overwrite its pending writer.
+        if self._observation_writer is not None:
+            try:
+                if self._observation_pending:
+                    self._observation_writer.retry_pending()
+                    self._observation_pending = False
+                self._observation_writer.close()
+                self._observation_writer = None
+            except Exception as exc:
+                self._observation_pending = True
+                self.last_error = f"G2 previous stream recovery failed: {type(exc).__name__}: {exc}"
+                return False
         if serial is None:
             self.last_error = "pyserial is not installed"
             return False
         try:
             self.serial = serial.Serial(self.port, self.baudrate, timeout=0.1)
+            if self.transport_observation_store is not None:
+                # Opening the writer starts a new stream for this serial-reader
+                # lifetime and persists STREAM_OPENED into the existing G2 store.
+                self._observation_writer = TransportObservationWriter(
+                    self.transport_observation_store
+                )
             self.connected = True
+            self._observation_pending = False
+            self.interrupted = False
             self.last_error = ""
             return True
         except Exception as exc:
-            self.connected = False
+            # Constructor failures can carry a writer with an unacknowledged
+            # STREAM_OPENED event. Retain it for recovery on the next attempt.
+            pending_writer = getattr(exc, "writer", None)
+            if pending_writer is not None:
+                self._observation_writer = pending_writer
+                self._observation_pending = True
+            if self.serial:
+                try:
+                    self.serial.close()
+                except Exception:
+                    pass
             self.serial = None
+            self.connected = False
             self.last_error = f"{type(exc).__name__}: {exc}"
             return False
+
     def disconnect(self):
+        if self._observation_writer is not None:
+            try:
+                if self._observation_pending:
+                    self._observation_writer.retry_pending()
+                    self._observation_pending = False
+                self._observation_writer.close()
+            except Exception as exc:
+                # Keep the serial connection and writer alive so the pending
+                # event can be retried; do not report a clean disconnect.
+                self._observation_pending = True
+                self.last_error = f"G2 observation close failed: {type(exc).__name__}: {exc}"
+                return False
+            self._observation_writer = None
         if self.serial:
             try:
                 self.serial.close()
             finally:
                 self.serial = None
         self.connected = False
+        self.interrupted = False
+        self.last_error = ""
+        return True
     def send(self, command):
         if not self.connected or not self.serial:
             return False
@@ -60,15 +124,63 @@ class BatterySerial:
         return self.send("STARTALL" if channel is None else f"START{int(channel)}")
     def stop(self, channel=None):
         return self.send("STOPALL" if channel is None else f"STOP{int(channel)}")
+    def _mark_interrupted(self, exc):
+        """Latch a physical/read-side interruption and record it before shutdown."""
+        if self.interrupted:
+            return
+        self.interrupted = True
+        reason = f"{type(exc).__name__}: {exc}"
+        self.last_error = f"Battery serial interrupted: {reason}"
+        if self._observation_writer is not None:
+            try:
+                self._observation_writer.record_interruption(reason)
+            except Exception as observation_exc:
+                # Writer retains the exact INTERRUPTED event for ordered retry.
+                self._observation_pending = True
+                self.last_error = (
+                    f"{self.last_error}; G2 interruption record pending: "
+                    f"{type(observation_exc).__name__}: {observation_exc}"
+                )
+
     def read_lines(self):
         if not self.connected or not self.serial:
             return []
         lines = []
-        while self.serial.in_waiting:
-            raw = self.serial.readline()
-            # Keep the received line terminator and surrounding bytes in
-            # the host-side capture. The UI parser may strip a working copy,
-            # while Anonymous Mode stores the original decoded line sequence.
+        # A failed publication retains the exact event in the writer. Retry it
+        # before reading anything else so observation order cannot be skipped.
+        if self._observation_writer is not None and self._observation_pending:
+            try:
+                self._observation_writer.retry_pending()
+                self._observation_pending = False
+                if not self.interrupted:
+                    self.last_error = ""
+            except Exception as exc:
+                self.last_error = f"G2 observation retry pending: {type(exc).__name__}: {exc}"
+                return lines
+        # An interrupted reader is latched until explicit operator disconnect.
+        # Even after its INTERRUPTED event is retried, never resume reads on the
+        # same possibly-dead serial handle.
+        if self.interrupted:
+            return lines
+        while True:
+            try:
+                if not self.serial.in_waiting:
+                    break
+                raw = self.serial.readline()
+            except Exception as exc:
+                self._mark_interrupted(exc)
+                return lines
+            if self._observation_writer is not None:
+                try:
+                    # Store exact host-read bytes before decoding, filtering, or
+                    # parser normalization. Empty reads are valid observations.
+                    self._observation_writer.record_bytes(raw)
+                except Exception as exc:
+                    self._observation_pending = True
+                    self.last_error = f"G2 observation write pending: {type(exc).__name__}: {exc}"
+                    return lines
+            # Preserve the legacy decoded-line interface for the UI and
+            # Anonymous RawLog. The original bytes are independently stored.
             text = raw.decode("utf-8", errors="replace")
             if text.strip():
                 lines.append(text)
