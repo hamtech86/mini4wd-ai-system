@@ -57,6 +57,7 @@ def test_parse_data_rejects_invalid_channel_elapsed_and_reserved_fields():
     cases = [
         (VALID_CH1.replace(",CH1,", ",CH3,"), "invalid_channel"),
         (VALID_CH1.replace(",1000,", ",1.5,"), "invalid_elapsed"),
+        (VALID_CH1.replace(",1000,", ",4294967296,"), "elapsed_out_of_range"),
         (VALID_CH1.replace(",0,255,0,", ",1,255,0,"), "invalid_reserved_field"),
     ]
     for line, expected in cases:
