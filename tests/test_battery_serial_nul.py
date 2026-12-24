@@ -82,6 +82,7 @@ def test_parse_data_rejects_invalid_pwm_and_unknown_state():
     cases = [
         (VALID_CH1.replace(",255,0,RUN", ",256,0,RUN"), "pwm_out_of_range"),
         (VALID_CH1.replace(",255,0,RUN", ",-1,0,RUN"), "invalid_pwm"),
+        (VALID_CH1.replace(",255,0,RUN", "," + ("9" * 5000) + ",0,RUN"), "invalid_pwm"),
         (VALID_CH1.replace(",255,0,RUN", ",255,0,PAUSED"), "unknown_state"),
     ]
     for line, expected in cases:
