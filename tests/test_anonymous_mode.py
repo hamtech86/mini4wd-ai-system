@@ -64,7 +64,7 @@ def test_battery_anonymous_mode_allows_instance_free_channel_and_saves_rawlog(tm
         assert tab._capture_active[1]
 
         status = "STATUS,RUN,IDLE\r\n"
-        complete = "DATA,0,CH1,1000,4.2,1.20,0,255,0,COMPLETE\r\n"
+        complete = "DATA,BATTERY_DISCHARGER_V1,CH1,1000,4.2,1.20,0,255,0,COMPLETE\r\n"
         transport.lines.extend([status, complete])
         tab.poll_serial()
 
@@ -97,7 +97,7 @@ def test_battery_anonymous_mode_preserves_incomplete_rawlog_on_disconnect(tmp_pa
     try:
         tab.set_connected(True)
         tab.start_channel(2)
-        raw_line = "DATA,0,CH2,250,4.0,1.31,0,255,0,RUN\r\n"
+        raw_line = "DATA,BATTERY_DISCHARGER_V1,CH2,250,4.0,1.31,0,255,0,RUN\r\n"
         transport.lines.append(raw_line)
         tab.poll_serial()
         tab.set_connected(False)
@@ -237,8 +237,8 @@ def test_battery_anonymous_mode_simultaneous_channels_save_separate_rawlogs(tmp_
 
         transport.lines.extend([
             "STATUS,RUN,RUN\r\n",
-            "DATA,0,CH1,250,4.2,1.30,0,255,0,RUN\r\n",
-            "DATA,0,CH2,250,4.1,1.29,0,255,0,RUN\r\n",
+            "DATA,BATTERY_DISCHARGER_V1,CH1,250,4.2,1.30,0,255,0,RUN\r\n",
+            "DATA,BATTERY_DISCHARGER_V1,CH2,250,4.1,1.29,0,255,0,RUN\r\n",
             "STATUS,COMPLETE,COMPLETE\r\n",
         ])
         tab.poll_serial()
@@ -286,7 +286,7 @@ def test_anonymous_rawlog_save_failure_remains_retryable(tmp_path):
     try:
         tab.set_connected(True)
         tab.start_channel(1)
-        transport.lines.append("DATA,0,CH1,250,4.2,1.30,0,255,0,RUN\r\n")
+        transport.lines.append("DATA,BATTERY_DISCHARGER_V1,CH1,250,4.2,1.30,0,255,0,RUN\r\n")
         tab.poll_serial()
         tab._status(1, "COMPLETE")
 
