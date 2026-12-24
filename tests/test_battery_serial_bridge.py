@@ -5,15 +5,11 @@ import os
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
-from PyQt5.QtWidgets import QApplication
 from PyQt5.QtCore import QObject
 from PyQt5.QtTest import QSignalSpy
 
 import workers.battery_serial_bridge as bridge_module
 from workers.battery_serial_worker import BatterySerialWorker
-
-
-_APP = QApplication.instance() or QApplication([])
 
 
 class FakeTransport:
