@@ -287,3 +287,28 @@ def test_worker_batch_processing_failure_sends_negative_ack(
         assert tab.ch1_start.isEnabled()
     finally:
         tab.close()
+
+
+def test_worker_batch_counts_rejected_v1_frames_and_keeps_valid_channel_data(
+    tmp_path, monkeypatch
+):
+    app = qapp()
+    silence_warning(monkeypatch)
+    bridge = FakeWorkerBridge()
+    tab = make_tab(tmp_path, bridge)
+
+    try:
+        legacy = "DATA,BATTERY_DISCHARGER,0,0,0,STOP\n"
+        valid_ch2 = (
+            "DATA,BATTERY_DISCHARGER_V1,CH2,250,1.250,1.100,0,200,0,RUN\n"
+        )
+        tab.handle_worker_lines([legacy, valid_ch2])
+
+        assert tab.parser_rejection_counts == {"field_count": 1}
+        assert tab.samples[1] == []
+        assert len(tab.samples[2]) == 1
+        assert tab.samples[2][0].channel == 2
+        assert tab.samples[2][0].elapsed_sec == 0.25
+        assert bridge.calls[-1] == ("ACK", True, "")
+    finally:
+        tab.close()

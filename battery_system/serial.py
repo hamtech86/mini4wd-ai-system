@@ -215,35 +215,79 @@ class BatterySerial:
                 lines.append(text)
         return lines
     @staticmethod
-    def parse_data(line):
-        if not line.startswith("DATA,"):
-            return None
+    def parse_data_with_reason(line):
+        """Parse only the exact DATA frame emitted by Battery Discharger V1.
 
-        # Reject both actual NUL bytes and escaped textual NUL markers.
-        # RawLog retains the original bytes/line independently for diagnosis.
+        Returns (sample, None) on success or (None, stable_reason_code) when
+        a DATA-prefixed frame is rejected. Non-DATA lines are not parser errors.
+        """
+        if not isinstance(line, str) or not line.startswith("DATA,"):
+            return None, "not_data_frame"
+
         if "\x00" in line or r"\x00" in line:
-            return None
+            return None, "nul_byte"
 
         try:
-            fields = next(csv.reader(io.StringIO(line)))
-        except csv.Error:
-            return None
+            rows = list(csv.reader(io.StringIO(line), strict=True))
+        except (csv.Error, UnicodeError):
+            return None, "invalid_csv"
 
-        if len(fields) < 10:
-            return None
+        if len(rows) != 1:
+            return None, "multiple_csv_records"
+        fields = rows[0]
+        if len(fields) != 10:
+            return None, "field_count"
 
+        if fields[0] != "DATA" or fields[1] != "BATTERY_DISCHARGER_V1":
+            return None, "unsupported_model"
+        channel_token = fields[2].strip()
+        if channel_token not in ("CH1", "CH2"):
+            return None, "invalid_channel"
+
+        # The firmware emits elapsed milliseconds as an unsigned integer.
+        elapsed_token = fields[3].strip()
+        if not elapsed_token.isdecimal():
+            return None, "invalid_elapsed"
         try:
-            channel = int(fields[2].strip().upper().replace("CH", ""))
-            elapsed_ms = float(fields[3])
+            elapsed_ms = int(elapsed_token)
+        except (ValueError, OverflowError):
+            return None, "invalid_elapsed"
+        # Arduino Uno's unsigned long is 32-bit; larger values cannot be
+        # emitted by the supported firmware and are treated as corrupt.
+        if elapsed_ms > 0xFFFFFFFF:
+            return None, "elapsed_out_of_range"
+
+        import math
+        try:
             current = float(fields[4])
             voltage = float(fields[5])
-            pwm = int(float(fields[7]))
-            state = fields[9].strip() or "--"
-        except (ValueError, IndexError):
-            return None
+        except (ValueError, OverflowError):
+            return None, "invalid_measurement"
+        if not math.isfinite(current) or not math.isfinite(voltage):
+            return None, "non_finite_measurement"
+        if current < 0 or voltage < 0:
+            return None, "negative_measurement"
 
-        return BatterySample(
-            channel=channel,
+        # Fields 6 and 8 are reserved zero-valued fields in firmware V1.
+        if fields[6].strip() != "0" or fields[8].strip() != "0":
+            return None, "invalid_reserved_field"
+
+        pwm_token = fields[7].strip()
+        if not pwm_token.isdecimal():
+            return None, "invalid_pwm"
+        try:
+            pwm = int(pwm_token)
+        except (ValueError, OverflowError):
+            return None, "invalid_pwm"
+        if not 0 <= pwm <= 255:
+            return None, "pwm_out_of_range"
+
+        state = fields[9].strip()
+        if state not in ("RUN", "COMPLETE", "TIMEOUT", "STOP"):
+            return None, "unknown_state"
+
+        sample = BatterySample(
+            channel=1 if channel_token == "CH1" else 2,
             voltage=voltage,
             current=current,
             pwm=pwm,
@@ -251,3 +295,10 @@ class BatterySerial:
             state=state,
             raw=line,
         )
+        return sample, None
+
+    @staticmethod
+    def parse_data(line):
+        """Compatibility wrapper; rejected frames return None."""
+        sample, _reason = BatterySerial.parse_data_with_reason(line)
+        return sample
