@@ -26,6 +26,8 @@ jobs:
 
   test-battery:
     runs-on: ubuntu-latest
+    env:
+      QT_QPA_PLATFORM: xcb
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -74,6 +76,8 @@ jobs:
   test-full-suite:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: xcb
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
