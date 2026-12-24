@@ -275,7 +275,10 @@ class BatterySerial:
         pwm_token = fields[7].strip()
         if not pwm_token.isdecimal():
             return None, "invalid_pwm"
-        pwm = int(pwm_token)
+        try:
+            pwm = int(pwm_token)
+        except (ValueError, OverflowError):
+            return None, "invalid_pwm"
         if not 0 <= pwm <= 255:
             return None, "pwm_out_of_range"
 
