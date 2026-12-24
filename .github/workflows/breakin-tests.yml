@@ -25,16 +25,12 @@ jobs:
             tests/test_recipe_engine.py
 
   test-battery:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - name: Install Qt headless runtime
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb libxcb-xinerama0 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xkb1
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
@@ -47,11 +43,11 @@ jobs:
             tests/test_battery_benchmark_service.py \
             tests/test_battery_repository.py \
             tests/test_battery_session_schema_migration.py
-      - name: Run Qt integration tests in isolated X servers
+      - name: Run Qt integration tests using test-provided offscreen platform
         run: |
-          xvfb-run -a env QT_QPA_PLATFORM=xcb python -m pytest -q tests/database/test_path_resolver_integration.py
-          xvfb-run -a env QT_QPA_PLATFORM=xcb python -m pytest -q tests/test_battery_serial_worker.py
-          xvfb-run -a env QT_QPA_PLATFORM=xcb python -m pytest -q tests/test_battery_serial_bridge.py
+          python -m pytest -q tests/database/test_path_resolver_integration.py
+          python -m pytest -q tests/test_battery_serial_worker.py
+          python -m pytest -q tests/test_battery_serial_bridge.py
 
   test-raw-log-and-sequence:
     runs-on: ubuntu-latest
@@ -72,22 +68,18 @@ jobs:
             tests/test_sequence_executor.py
 
   test-full-suite:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
-      - name: Install Qt headless runtime
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb libxcb-xinerama0 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xkb1
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest pytest-timeout
-      - name: Run Anonymous Mode Qt regression tests in isolated X server
-        run: xvfb-run -a env QT_QPA_PLATFORM=xcb python -m pytest -q tests/test_anonymous_mode.py
+      - name: Run Anonymous Mode Qt regression tests using test-provided offscreen platform
+        run: python -m pytest -q tests/test_anonymous_mode.py
       - name: Run full pytest suite (hardware and isolated Qt tests excluded)
         run: python -m pytest -vv --timeout=60 --timeout-method=thread --durations=30 --ignore=serial_command_test.py --ignore=serial_test.py --ignore=tests/test_battery_serial_bridge.py --ignore=tests/test_battery_serial_worker.py --ignore=tests/database/test_path_resolver_integration.py --ignore=tests/test_anonymous_mode.py
