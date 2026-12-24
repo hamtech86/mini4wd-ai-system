@@ -41,7 +41,8 @@ jobs:
             tests/test_battery_measurement_parser.py \
             tests/test_battery_benchmark.py \
             tests/test_battery_benchmark_service.py \
-            tests/test_battery_repository.py
+            tests/test_battery_repository.py \
+            tests/test_battery_session_schema_migration.py
 
   test-raw-log-and-sequence:
     runs-on: ubuntu-latest
