@@ -47,7 +47,7 @@ def test_parse_data_rejects_malformed_csv():
 
 
 def test_parse_data_rejects_actual_and_escaped_nul():
-    for line in (VALID_CH1 + "\\x00", VALID_CH1 + r"\\x00"):
+    for line in (VALID_CH1 + "\x00", VALID_CH1 + r"\x00"):
         sample, reason = BatterySerial.parse_data_with_reason(line)
         assert sample is None
         assert reason == "nul_byte"
