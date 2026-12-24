@@ -224,7 +224,7 @@ class BatterySerial:
         if not isinstance(line, str) or not line.startswith("DATA,"):
             return None, "not_data_frame"
 
-        if "\\x00" in line or r"\x00" in line:
+        if "\x00" in line or r"\x00" in line:
             return None, "nul_byte"
 
         try:
