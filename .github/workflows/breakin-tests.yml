@@ -25,9 +25,7 @@ jobs:
             tests/test_recipe_engine.py
 
   test-battery:
-    runs-on: ubuntu-latest
-    env:
-      QT_QPA_PLATFORM: minimal
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -51,9 +49,9 @@ jobs:
             tests/test_battery_session_schema_migration.py
       - name: Run Qt integration tests in isolated X servers
         run: |
-          python -m pytest -q tests/database/test_path_resolver_integration.py
-          python -m pytest -q tests/test_battery_serial_worker.py
-          python -m pytest -q tests/test_battery_serial_bridge.py
+          xvfb-run -a env QT_QPA_PLATFORM=xcb python -m pytest -q tests/database/test_path_resolver_integration.py
+          xvfb-run -a env QT_QPA_PLATFORM=xcb python -m pytest -q tests/test_battery_serial_worker.py
+          xvfb-run -a env QT_QPA_PLATFORM=xcb python -m pytest -q tests/test_battery_serial_bridge.py
 
   test-raw-log-and-sequence:
     runs-on: ubuntu-latest
@@ -74,10 +72,8 @@ jobs:
             tests/test_sequence_executor.py
 
   test-full-suite:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 15
-    env:
-      QT_QPA_PLATFORM: minimal
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -92,6 +88,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest pytest-timeout
       - name: Run Anonymous Mode Qt regression tests in isolated X server
-        run: python -m pytest -q tests/test_anonymous_mode.py
+        run: xvfb-run -a env QT_QPA_PLATFORM=xcb python -m pytest -q tests/test_anonymous_mode.py
       - name: Run full pytest suite (hardware and isolated Qt tests excluded)
         run: python -m pytest -vv --timeout=60 --timeout-method=thread --durations=30 --ignore=serial_command_test.py --ignore=serial_test.py --ignore=tests/test_battery_serial_bridge.py --ignore=tests/test_battery_serial_worker.py --ignore=tests/database/test_path_resolver_integration.py --ignore=tests/test_anonymous_mode.py
