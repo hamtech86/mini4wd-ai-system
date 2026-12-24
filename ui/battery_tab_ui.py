@@ -14,6 +14,7 @@ from battery_system.serial import BatterySerial
 from raw_log_library import RawLog, RawLogLibrary
 from ui.battery_database_ui import BatteryDatabaseDialog
 from database.path_resolver import connect_database, resolve_database_path
+from database.migrations.battery_session_fk import ensure_battery_session_schema
 
 
 logger = logging.getLogger(__name__)
@@ -820,13 +821,16 @@ class BatteryTab(QWidget):
             return
         try:
             with self._db() as db:
+                # Explicit migration only after operator confirmation; never at startup.
+                ensure_battery_session_schema(db)
                 for ch, iid, stats in completed:
                     n, av, ai, ap, mi, mp, dur, cap, energy = stats
                     sid = int(uuid.uuid4().int % 2147483647)
                     start = self.session_started[ch] or datetime.now().isoformat(timespec="seconds")
                     end = datetime.now().isoformat(timespec="seconds")
                     self._insert_available(db, "measurement_session", {
-                        "session_id": sid, "instance_id": iid, "device_type": "EVALUATION",
+                        "session_id": sid, "instance_id": None,
+                        "battery_instance_id": iid, "device_type": "EVALUATION",
                         "device_model": "BATTERY_5A", "firmware_version": "UNKNOWN",
                         "start_datetime": start, "end_datetime": end, "operator": "USER",
                         "result": "COMPLETE", "notes": f"Integrated Battery UI CH{ch}; manual result registration"
