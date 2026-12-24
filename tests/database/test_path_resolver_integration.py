@@ -3,11 +3,16 @@ from __future__ import annotations
 import ast
 import os
 import sqlite3
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from database.path_resolver import DB_PATH_ENV, DatabasePathError
+from database.path_resolver import (
+    DB_PATH_ENV,
+    DatabasePathError,
+    configure_shared_database_path,
+)
 
 
 @pytest.fixture(scope="session")
@@ -221,3 +226,34 @@ def test_normal_startup_does_not_call_migration_or_create_schema():
         assert "executescript" not in calls, f"startup schema SQL found in {path}"
     battery_db_ui = (root / "ui" / "battery_database_ui.py").read_text(encoding="utf-8")
     assert "_ensure_schema" not in battery_db_ui
+
+
+
+def test_independent_clone_uses_its_own_default_database_path(tmp_path, monkeypatch):
+    clone = tmp_path / "independent-clone"
+    clone.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(clone)], check=True)
+    monkeypatch.delenv(DB_PATH_ENV, raising=False)
+
+    configured = configure_shared_database_path(clone)
+
+    assert configured == clone / "database" / "mini4wd.db"
+    assert os.environ[DB_PATH_ENV] == str(configured)
+    assert not configured.exists()
+    assert not (clone / "database").exists()
+
+
+def test_explicit_database_path_overrides_independent_clone_default(
+    tmp_path, monkeypatch
+):
+    clone = tmp_path / "independent-clone"
+    clone.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(clone)], check=True)
+    explicit = tmp_path / "canonical" / "mini4wd.db"
+    monkeypatch.setenv(DB_PATH_ENV, str(explicit))
+
+    configured = configure_shared_database_path(clone)
+
+    assert configured == explicit
+    assert os.environ[DB_PATH_ENV] == str(explicit)
+    assert not explicit.exists()
