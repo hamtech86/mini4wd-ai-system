@@ -37,6 +37,7 @@ class BatteryTab(QWidget):
         self.transport = transport if transport is not None else (None if self._worker_mode else BatterySerial())
         self._connected = False
         self._batch_processing_failed = False
+        self.parser_rejection_counts = {}
         self._transport_interruption_handled = False
         self._pending_start_targets = None
         self._pending_stop_targets = None
@@ -635,8 +636,18 @@ class BatteryTab(QWidget):
                     self._status(1, parts[1])
                     self._status(2, parts[2])
                 continue
-            sample = BatterySerial.parse_data(text)
+            sample, rejection_reason = BatterySerial.parse_data_with_reason(text)
             if sample is None:
+                if text.startswith("DATA,") and rejection_reason:
+                    count = self.parser_rejection_counts.get(rejection_reason, 0) + 1
+                    self.parser_rejection_counts[rejection_reason] = count
+                    # Emit a structured, bounded diagnostic: first occurrence
+                    # and each hundredth repeat. Exact bytes remain in RawLog/G2.
+                    if count == 1 or count % 100 == 0:
+                        logger.warning(
+                            "Battery DATA frame rejected: reason=%s count=%d",
+                            rejection_reason, count,
+                        )
                 # Preserve malformed DATA frames too. If the channel field is
                 # still readable, attach the exact line to that channel;
                 # otherwise retain it in every active channel capture.
