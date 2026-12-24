@@ -70,18 +70,8 @@ class MainWindow(QMainWindow):
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.refresh_runtime)
         self.setWindowTitle("MINI4WD AI SYSTEM - MOTOR BREAKIN V3")
-        # Fit the initial window inside the usable desktop area. The old
-        # 700x1080 default placed lower controls outside common 768px-high
-        # laptop displays before the operator could reach them.
-        screen = QApplication.primaryScreen()
-        if screen is not None:
-            available = screen.availableGeometry()
-            initial_width = max(1, min(1000, available.width() - 24))
-            initial_height = max(1, min(900, available.height() - 24))
-        else:
-            initial_width, initial_height = 900, 720
-        self.setMinimumSize(min(620, initial_width), min(560, initial_height))
-        self.resize(initial_width, initial_height)
+        self.resize(700, 1080)
+        self.setMinimumSize(620, 600)
         self.build_ui()
         if not self.database_available:
             self.manager.setEnabled(False)
@@ -312,7 +302,7 @@ class MainWindow(QMainWindow):
 
     def open_manager(self):
         if not self.database_available:
-            QMessageBox.information(self, "Anonymous Mode", "Database-backed Instance management is unavailable in Anonymous Mode.")
+            QMessageBox.information(self, "Database Unavailable", "Database-backed Instance management is unavailable while the database is unavailable.")
             return
         try:
             from motor_system.python.ui.motor_manager_ui import MotorManagerUI
@@ -555,7 +545,7 @@ class MainWindow(QMainWindow):
 
     def update_database(self):
         if not self.database_available or not self.db_path:
-            QMessageBox.information(self, "Anonymous Mode", "Database registration is unavailable. The local RawLog remains the measurement record.")
+            QMessageBox.information(self, "Database Unavailable", "Database registration is unavailable. The local RawLog remains the measurement record.")
             return
         if self.database_updated:
             return

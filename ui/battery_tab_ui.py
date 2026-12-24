@@ -4,6 +4,7 @@ Battery measurements remain in memory until a channel reports COMPLETE and the
 operator explicitly registers the result. STOP/ERROR/CANCEL results are never
 registered as benchmark results.
 """
+import logging
 import sqlite3
 import uuid
 from datetime import datetime
@@ -13,10 +14,15 @@ from battery_system.serial import BatterySerial
 from raw_log_library import RawLog, RawLogLibrary
 from ui.battery_database_ui import BatteryDatabaseDialog
 from database.path_resolver import connect_database, resolve_database_path
+from database.migrations.battery_session_fk import ensure_battery_session_schema
+
+
+logger = logging.getLogger(__name__)
 
 
 class BatteryTab(QWidget):
-    def __init__(self, db_path=None, transport=None, parent=None, database_available=None, raw_log_library=None, transport_observation_store=None):
+    ANONYMOUS_SELECTION = "__ANONYMOUS__"
+    def __init__(self, db_path=None, transport=None, parent=None, database_available=None, raw_log_library=None, transport_observation_store=None, worker_bridge=None):
         super().__init__(parent)
         if database_available is None:
             try:
@@ -25,15 +31,26 @@ class BatteryTab(QWidget):
             except Exception:
                 database_available = False
         self.database_available = bool(database_available)
-        self.anonymous_mode = not self.database_available
         self.db_path = str(resolve_database_path(db_path, required_tables=("battery_model", "battery_instance", "battery_benchmark_result"))) if self.database_available else None
-        self.transport = transport or BatterySerial()
+        self.worker_bridge = worker_bridge
+        self._worker_mode = worker_bridge is not None
+        self.transport = transport if transport is not None else (None if self._worker_mode else BatterySerial())
+        self._connected = False
+        self._batch_processing_failed = False
         self._transport_interruption_handled = False
+        self._pending_start_targets = None
+        self._pending_stop_targets = None
+        self._pending_stop_previous_status = None
+        # Requests are keyed by the original command channel (0 = ALL).
+        # This permits independent CH1 / CH2 operations while preventing
+        # overlapping START / STOP requests on the same channel.
+        self._pending_start_requests = {}
+        self._pending_stop_requests = {}
         # Injected only after the existing G2 root passes read-only startup checks.
         # BatterySerial opens its observation writer when the serial connection starts.
         self.transport_observation_store = transport_observation_store
-        if self.transport_observation_store is not None and hasattr(
-                self.transport, "set_transport_observation_store"):
+        if (not self._worker_mode and self.transport_observation_store is not None
+                and hasattr(self.transport, "set_transport_observation_store")):
             self.transport.set_transport_observation_store(
                 self.transport_observation_store
             )
@@ -42,6 +59,8 @@ class BatteryTab(QWidget):
         self.latest_status = {1: "IDLE", 2: "IDLE"}
         self.session_started = {1: None, 2: None}
         self.completed = {1: False, 2: False}
+        self.measurement_anonymous = {1: False, 2: False}
+        self.measurement_instance_id = {1: None, 2: None}
         self._raw_capture = {1: [], 2: []}
         self._capture_active = {1: False, 2: False}
         self._capture_terminal_status = {1: None, 2: None}
@@ -59,6 +78,7 @@ class BatteryTab(QWidget):
     def _build(self):
         root = QVBoxLayout(self)
         tabs = QTabWidget()
+        self.tabs = tabs
         operation = QWidget()
         op = QVBoxLayout(operation)
 
@@ -69,6 +89,34 @@ class BatteryTab(QWidget):
             self.status_labels[ch] = QLabel(f"{ch}: IDLE")
             sg.addWidget(self.status_labels[ch], 0, col)
         op.addWidget(status)
+
+        controls = QGroupBox("5A DISCHARGE")
+        cr = QGridLayout(controls)
+        for col, name in enumerate(("ALL", "CH1", "CH2")):
+            cr.addWidget(QLabel(name), 0, col)
+        self.all_start = QPushButton("START")
+        self.all_start.setObjectName("battery_all_start")
+        self.ch1_start = QPushButton("START")
+        self.ch1_start.setObjectName("battery_ch1_start")
+        self.ch2_start = QPushButton("START")
+        self.ch2_start.setObjectName("battery_ch2_start")
+        self.all_stop = QPushButton("STOP")
+        self.all_stop.setObjectName("battery_all_stop")
+        self.ch1_stop = QPushButton("STOP")
+        self.ch1_stop.setObjectName("battery_ch1_stop")
+        self.ch2_stop = QPushButton("STOP")
+        self.ch2_stop.setObjectName("battery_ch2_stop")
+        for col, b in enumerate((self.all_start, self.ch1_start, self.ch2_start)):
+            cr.addWidget(b, 1, col)
+        for col, b in enumerate((self.all_stop, self.ch1_stop, self.ch2_stop)):
+            cr.addWidget(b, 2, col)
+        self.all_start.clicked.connect(lambda: self.start_channel(None))
+        self.ch1_start.clicked.connect(lambda: self.start_channel(1))
+        self.ch2_start.clicked.connect(lambda: self.start_channel(2))
+        self.all_stop.clicked.connect(lambda: self.stop_channel(None))
+        self.ch1_stop.clicked.connect(lambda: self.stop_channel(1))
+        self.ch2_stop.clicked.connect(lambda: self.stop_channel(2))
+        op.addWidget(controls)
 
         assignment = QGroupBox("BATTERY INSTANCE ASSIGNMENT")
         ar = QVBoxLayout(assignment)
@@ -85,37 +133,12 @@ class BatteryTab(QWidget):
         ir.addWidget(QLabel("CH2 Instance"))
         ir.addWidget(self.ch2_instance)
         ar.addLayout(ir)
+        self.ch1_instance.currentIndexChanged.connect(self._instance_selection_changed)
+        self.ch2_instance.currentIndexChanged.connect(self._instance_selection_changed)
         self.assignment_status = QLabel("Battery Model / Instanceを読み込み中...")
+        self.assignment_status.setWordWrap(True)
         ar.addWidget(self.assignment_status)
         op.addWidget(assignment)
-
-        controls = QGroupBox("5A DISCHARGE")
-        cr = QGridLayout(controls)
-        for col, name in enumerate(("ALL", "CH1", "CH2")):
-            cr.addWidget(QLabel(name), 0, col)
-        self.all_start = QPushButton("START")
-        self.ch1_start = QPushButton("START")
-        self.ch2_start = QPushButton("START")
-        self.all_stop = QPushButton("STOP")
-        self.ch1_stop = QPushButton("STOP")
-        self.ch2_stop = QPushButton("STOP")
-        self.all_start.setObjectName("battery_all_start")
-        self.ch1_start.setObjectName("battery_ch1_start")
-        self.ch2_start.setObjectName("battery_ch2_start")
-        self.all_stop.setObjectName("battery_all_stop")
-        self.ch1_stop.setObjectName("battery_ch1_stop")
-        self.ch2_stop.setObjectName("battery_ch2_stop")
-        for col, b in enumerate((self.all_start, self.ch1_start, self.ch2_start)):
-            cr.addWidget(b, 1, col)
-        for col, b in enumerate((self.all_stop, self.ch1_stop, self.ch2_stop)):
-            cr.addWidget(b, 2, col)
-        self.all_start.clicked.connect(lambda: self.start_channel(None))
-        self.ch1_start.clicked.connect(lambda: self.start_channel(1))
-        self.ch2_start.clicked.connect(lambda: self.start_channel(2))
-        self.all_stop.clicked.connect(lambda: self.stop_channel(None))
-        self.ch1_stop.clicked.connect(lambda: self.stop_channel(1))
-        self.ch2_stop.clicked.connect(lambda: self.stop_channel(2))
-        op.addWidget(controls)
 
         live = QGroupBox("LIVE DATA")
         grid = QGridLayout(live)
@@ -145,43 +168,48 @@ class BatteryTab(QWidget):
         rr.addWidget(self.retry_raw_log_button, 3, 0, 1, 2)
         op.addWidget(result)
         op.addWidget(QLabel("正常終了(COMPLETE)した測定だけを、確認後に手動登録します。STOP/ERROR/CANCELはDB登録しません。"))
-        # Keep the complete operation panel reachable on short displays.
-        # The Battery tab previously had no scroll area, unlike the Motor tab.
-        operation_scroll = QScrollArea()
-        operation_scroll.setObjectName("battery_operation_scroll")
-        operation_scroll.setWidgetResizable(True)
-        operation_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        operation_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        operation_scroll.setFrameShape(QScrollArea.NoFrame)
-        operation_scroll.setWidget(operation)
-        tabs.addTab(operation_scroll, "5A DISCHARGE")
+        self.operation_scroll_area = QScrollArea()
+        self.operation_scroll_area.setObjectName("battery_operation_scroll")
+        self.operation_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.operation_scroll_area.setWidgetResizable(True)
+        self.operation_scroll_area.setWidget(operation)
+        tabs.addTab(self.operation_scroll_area, "5A DISCHARGE")
 
         db_page = QWidget()
         db_layout = QVBoxLayout(db_page)
+        self.database_unavailable_reason = QLabel(
+            "DATABASE UNAVAILABLE — DB-dependent operations are disabled."
+            if not self.database_available else
+            "Database-backed Battery Instance and result functions."
+        )
+        self.database_unavailable_reason.setWordWrap(True)
+        db_layout.addWidget(self.database_unavailable_reason)
         db_button = QPushButton("OPEN BATTERY INSTANCE / RESULT DATABASE")
         db_button.setObjectName("battery_open_database")
         db_button.clicked.connect(self.open_database)
+        db_button.setEnabled(self.database_available)
+        if not self.database_available:
+            db_button.setToolTip("Database unavailable; no database creation, migration, or repair is attempted.")
+        self.database_button = db_button
         db_layout.addWidget(db_button)
         db_layout.addStretch(1)
         tabs.addTab(db_page, "DATABASE")
-        tabs.setTabEnabled(1, self.database_available)
-        if self.anonymous_mode:
-            self.register_result_button.setText("LOCAL RAWLOG ONLY / ANONYMOUS MODE")
-            self.register_result_button.setEnabled(False)
         root.addWidget(tabs)
 
     def _load_models_and_instances(self):
         self.model.clear()
         self.ch1_instance.clear()
         self.ch2_instance.clear()
-        if self.anonymous_mode:
-            self.model.addItem("ANONYMOUS / NO DATABASE MODEL", None)
-            self.ch1_instance.addItem("ANONYMOUS / NO INSTANCE", None)
-            self.ch2_instance.addItem("ANONYMOUS / NO INSTANCE", None)
-            self.model.setEnabled(False)
-            self.ch1_instance.setEnabled(False)
-            self.ch2_instance.setEnabled(False)
-            self.assignment_status.setText("ANONYMOUS MODE: Instance assignment and database lookup are disabled. Measurements are saved to the local RawLog library.")
+        self.model.addItem("DATABASE AVAILABLE" if self.database_available else "DATABASE UNAVAILABLE", None)
+        self.model.setEnabled(self.database_available)
+        for combo in (self.ch1_instance, self.ch2_instance):
+            combo.addItem("SELECT INSTANCE", None)
+            combo.addItem("ANONYMOUS", self.ANONYMOUS_SELECTION)
+        if not self.database_available:
+            self.assignment_status.setText(
+                "DATABASE UNAVAILABLE. Select ANONYMOUS explicitly for local RawLog-only measurement; "
+                "assigned Instance selection requires the database."
+            )
             return
         try:
             with self._db() as db:
@@ -193,37 +221,69 @@ class BatteryTab(QWidget):
                 text = f"{iid} / {nickname or code or ''}".rstrip(" /")
                 self.ch1_instance.addItem(text, iid)
                 self.ch2_instance.addItem(text, iid)
-            self.assignment_status.setText("Battery Modelを選択し、CH1 / CH2 Instanceを指定してください" if models and instances else "Battery Model / InstanceをDATABASEから登録してください")
+            self.assignment_status.setText(
+                "CH1 / CH2 Instanceを個別に指定するか、各Instance欄でANONYMOUSを明示選択してください。"
+            )
         except sqlite3.Error as exc:
-            self.assignment_status.setText("Battery Model / Instanceを読み込めません")
-            QMessageBox.warning(self, "Battery", f"Battery Model / Instanceを読み込めません。\n{exc}")
+            self.assignment_status.setText(f"Battery Model / Instanceを読み込めません: {exc}")
+
+    def _instance_combo(self, channel):
+        return self.ch1_instance if channel == 1 else self.ch2_instance
+
+    def _is_anonymous_channel(self, channel):
+        return self._instance_combo(channel).currentData() == self.ANONYMOUS_SELECTION
+
+    def _is_anonymous_measurement(self, channel):
+        return bool(self.measurement_anonymous[channel])
+
+    def is_anonymous_selected(self):
+        return any(self._is_anonymous_channel(channel) for channel in (1, 2))
+
+    @property
+    def anonymous_mode(self):
+        # Compatibility for report context: true only when Anonymous was
+        # explicitly selected in at least one Battery Instance selector.
+        return self.is_anonymous_selected()
+
+    def _instance_selection_changed(self, *_):
+        connected = self._connected if self._worker_mode else bool(self.transport.connected)
+        self._set_controls_enabled(connected)
+        self._update_register_button()
 
     def _set_controls_enabled(self, enabled):
-        have1 = self.ch1_instance.currentData() is not None
-        have2 = self.ch2_instance.currentData() is not None
-        if self.anonymous_mode:
-            for b in (self.ch1_start, self.ch1_stop, self.ch2_start, self.ch2_stop):
-                b.setEnabled(enabled)
-            self.all_start.setEnabled(enabled)
-            self.all_stop.setEnabled(enabled)
-            return
-        for b in (self.ch1_start, self.ch1_stop, self.ch2_start, self.ch2_stop):
-            b.setEnabled(enabled and have1 and have2)
-        self.all_start.setEnabled(enabled and have1 and have2)
+        for channel, start, stop in (
+            (1, self.ch1_start, self.ch1_stop),
+            (2, self.ch2_start, self.ch2_stop),
+        ):
+            selected = self._instance_combo(channel).currentData() is not None
+            start.setEnabled(enabled and selected and not self._batch_processing_failed)
+            stop.setEnabled(enabled)
+        both_selected = all(self._instance_combo(ch).currentData() is not None for ch in (1, 2))
+        self.all_start.setEnabled(
+            enabled and both_selected and not self._batch_processing_failed
+        )
         self.all_stop.setEnabled(enabled)
 
     def set_connected(self, connected):
-        self._set_controls_enabled(connected)
-        if connected:
+        self._connected = bool(connected)
+        if self._connected:
+            # This is called from the Worker connected_changed(True) signal,
+            # emitted only after the transport connect succeeds.
+            self._batch_processing_failed = False
+            # A new serial session must be able to report its own interruption.
             self._transport_interruption_handled = False
-            self.timer.start()
-        else:
-            self.timer.stop()
-            if self.anonymous_mode:
-                for ch in (1, 2):
-                    if self._capture_active[ch]:
-                        terminal = self._capture_terminal_status[ch] or "DISCONNECTED_INCOMPLETE"
-                        self._finalize_anonymous_raw_log(ch, terminal)
+        self._set_controls_enabled(self._connected)
+        if not self._worker_mode:
+            if connected:
+                self.timer.start()
+            else:
+                self.timer.stop()
+        if not connected:
+            for ch in (1, 2):
+                if self._is_anonymous_measurement(ch) and self._capture_active[ch]:
+                    terminal = self._capture_terminal_status[ch] or "DISCONNECTED_INCOMPLETE"
+                    self._finalize_anonymous_raw_log(ch, terminal)
+                self._instance_combo(ch).setEnabled(not self._capture_active[ch])
 
     def _status(self, ch, value):
         value = str(value).strip().upper()
@@ -233,20 +293,29 @@ class BatteryTab(QWidget):
         if value == "COMPLETE":
             self.completed[ch] = True
             self.result_labels[f"CH{ch}"].setText(f"CH{ch} Result: COMPLETE / {len(self.samples[ch])} samples")
-        elif value in ("STOPPED", "STOP", "CANCEL", "CANCELLED", "ERROR"):
+        elif value in ("STOPPED", "STOP", "TIMEOUT", "CANCEL", "CANCELLED", "ERROR"):
             self.completed[ch] = False
             self.result_labels[f"CH{ch}"].setText(f"CH{ch} Result: {value} / DB登録不可")
-        if self.anonymous_mode and value in ("COMPLETE", "STOPPED", "STOP", "CANCEL", "CANCELLED", "ERROR"):
+        if self._is_anonymous_measurement(ch) and value in ("COMPLETE", "STOPPED", "STOP", "TIMEOUT", "CANCEL", "CANCELLED", "ERROR"):
             self._finalize_anonymous_raw_log(ch, value)
+        if value in ("COMPLETE", "STOPPED", "STOP", "TIMEOUT", "CANCEL", "CANCELLED", "ERROR"):
+            self._instance_combo(ch).setEnabled(not self._capture_active[ch])
         self._update_register_button()
 
     def _update_register_button(self):
         self.register_result_button.setEnabled(
-            self.database_available and any(self.completed[ch] and self.samples[ch] for ch in (1, 2))
+            self.database_available
+            and any(
+                not self._is_anonymous_measurement(ch)
+                and self.measurement_instance_id[ch] is not None
+                and self.completed[ch]
+                and self.samples[ch]
+                for ch in (1, 2)
+            )
         )
 
     def _finalize_anonymous_raw_log(self, channel, terminal_status):
-        if not self.anonymous_mode or not self._capture_active[channel]:
+        if not self._is_anonymous_measurement(channel) or not self._capture_active[channel]:
             return None
         body = "".join(self._raw_capture[channel])
         self._capture_terminal_status[channel] = terminal_status
@@ -291,12 +360,11 @@ class BatteryTab(QWidget):
             return None
 
     def retry_anonymous_raw_log_saves(self):
-        if not self.anonymous_mode:
-            return
         for ch in (1, 2):
             terminal_status = self._capture_terminal_status[ch]
             if self._capture_active[ch] and terminal_status:
                 self._finalize_anonymous_raw_log(ch, terminal_status)
+            self._instance_combo(ch).setEnabled(not self._capture_active[ch])
         self.retry_raw_log_button.setEnabled(any(
             self._capture_active[ch] and self._capture_terminal_status[ch] for ch in (1, 2)
         ))
@@ -304,49 +372,113 @@ class BatteryTab(QWidget):
     def _same_instance_conflict(self, channel):
         a = self.ch1_instance.currentData()
         b = self.ch2_instance.currentData()
-        if a is None or b is None or a != b:
+        if a is None or b is None or a == self.ANONYMOUS_SELECTION or b == self.ANONYMOUS_SELECTION or a != b:
             return False
         if channel is None:
             return True
         other = 2 if channel == 1 else 1
-        return self.latest_status[other] not in ("IDLE", "STOPPED", "DISCONNECTED", "COMPLETE", "ERROR", "CANCEL", "CANCELLED")
+        return self.latest_status[other] not in ("IDLE", "STOPPED", "DISCONNECTED", "COMPLETE", "TIMEOUT", "ERROR", "CANCEL", "CANCELLED")
+
+    @staticmethod
+    def _command_key(channel):
+        return 0 if channel is None else int(channel)
+
+    @staticmethod
+    def _targets_overlap(targets, requests):
+        return any(
+            set(targets).intersection(pending_targets)
+            for pending_targets in requests.values()
+        )
+
+    def _sync_pending_compatibility_fields(self):
+        # Keep the existing single-request fields meaningful for callers and
+        # tests while the request dictionaries support concurrent CH work.
+        self._pending_start_targets = (
+            next(iter(self._pending_start_requests.values()))
+            if len(self._pending_start_requests) == 1 else None
+        )
+        self._pending_stop_targets = (
+            next(iter(self._pending_stop_requests.values()))[0]
+            if len(self._pending_stop_requests) == 1 else None
+        )
+        self._pending_stop_previous_status = (
+            next(iter(self._pending_stop_requests.values()))[1]
+            if len(self._pending_stop_requests) == 1 else None
+        )
 
     def start_channel(self, channel):
-        if not self.transport.connected:
+        if self._batch_processing_failed:
             return
-        a = self.ch1_instance.currentData()
-        b = self.ch2_instance.currentData()
-        if self.anonymous_mode and any(
-            self._capture_active[ch] and self._capture_terminal_status[ch]
-            for ch in ((1, 2) if channel is None else (channel,))
+        connected = self._connected if self._worker_mode else bool(self.transport.connected)
+        if not connected:
+            return
+        targets = (1, 2) if channel is None else (channel,)
+        request_key = self._command_key(channel)
+        if (
+            self._targets_overlap(targets, self._pending_start_requests)
+            or self._targets_overlap(targets, self._pending_stop_requests)
         ):
+            return
+        for ch in targets:
+            if self._instance_combo(ch).currentData() is None:
+                QMessageBox.warning(
+                    self, "Battery Instance",
+                    f"CH{ch}: select an assigned Instance or explicitly select ANONYMOUS."
+                )
+                return
+        pending_anonymous = [
+            ch for ch in targets
+            if self._is_anonymous_measurement(ch)
+            and self._capture_active[ch]
+            and self._capture_terminal_status[ch]
+        ]
+        if pending_anonymous:
             self.retry_anonymous_raw_log_saves()
-            if any(
-                self._capture_active[ch] and self._capture_terminal_status[ch]
-                for ch in ((1, 2) if channel is None else (channel,))
-            ):
+            if any(self._capture_active[ch] and self._capture_terminal_status[ch] for ch in pending_anonymous):
                 QMessageBox.warning(self, "Battery RawLog", "前回のRawLog保存が未完了です。保存を再試行してから放電を開始してください。")
                 return
-        if not self.anonymous_mode and (a is None or b is None):
-            QMessageBox.warning(self, "Battery Instance", "CH1 / CH2のBattery Instanceを指定してください。")
-            return
-        if not self.anonymous_mode and self._same_instance_conflict(channel):
+        assigned_targets = [ch for ch in targets if not self._is_anonymous_channel(ch)]
+        if len(assigned_targets) == 2 and self._same_instance_conflict(None):
+            a = self.ch1_instance.currentData()
+            b = self.ch2_instance.currentData()
             QMessageBox.warning(self, "Battery Instance Conflict", f"CH1: {a}\nCH2: {b}\n\n同じBattery Instanceを同時に使用することはできません。\nInstanceを変更してください。")
             return
-        if channel is None:
-            targets = (1, 2)
-        else:
-            targets = (channel,)
+        if len(assigned_targets) == 1 and self._same_instance_conflict(assigned_targets[0]):
+            QMessageBox.warning(self, "Battery Instance Conflict", "同じBattery Instanceを使用中の別チャンネルがあります。")
+            return
         now = datetime.now().isoformat(timespec="seconds")
         for ch in targets:
             self.session_started[ch] = now
             self.samples[ch] = []
             self.completed[ch] = False
+            self.measurement_anonymous[ch] = self._is_anonymous_channel(ch)
+            self.measurement_instance_id[ch] = (
+                None if self.measurement_anonymous[ch] else self._instance_combo(ch).currentData()
+            )
+        if self._worker_mode:
+            self._pending_start_requests[request_key] = tuple(targets)
+            self._sync_pending_compatibility_fields()
+            for ch in targets:
+                self._instance_combo(ch).setEnabled(False)
+                self._status(ch, "STARTING")
+            self._update_register_button()
+            accepted = self.worker_bridge.start_channel(channel)
+            if not accepted:
+                self.handle_worker_command_result(
+                    "START", channel, False,
+                    "Worker bridge rejected START request."
+                )
+            return
+
         if not self.transport.start(channel):
+            for ch in targets:
+                self.measurement_anonymous[ch] = False
+                self.measurement_instance_id[ch] = None
             QMessageBox.warning(self, "Battery", "STARTコマンドを送信できませんでした。")
             return
-        if self.anonymous_mode:
-            for ch in targets:
+        for ch in targets:
+            self._instance_combo(ch).setEnabled(False)
+            if self._is_anonymous_measurement(ch):
                 self._raw_capture[ch] = []
                 self._capture_active[ch] = True
                 self.local_raw_log_ids[ch] = None
@@ -355,22 +487,49 @@ class BatteryTab(QWidget):
         self._update_register_button()
 
     def stop_channel(self, channel):
-        if not self.transport.connected:
+        connected = self._connected if self._worker_mode else bool(self.transport.connected)
+        if not connected:
+            return
+        targets = (1, 2) if channel is None else (channel,)
+        request_key = self._command_key(channel)
+        if (
+            self._targets_overlap(targets, self._pending_start_requests)
+            or self._targets_overlap(targets, self._pending_stop_requests)
+        ):
+            return
+        if self._worker_mode:
+            previous_status = {
+                ch: self.latest_status[ch] for ch in targets
+            }
+            self._pending_stop_requests[request_key] = (
+                tuple(targets), previous_status
+            )
+            self._sync_pending_compatibility_fields()
+            for ch in targets:
+                self._status(ch, "STOPPING")
+            accepted = self.worker_bridge.stop_channel(channel)
+            if not accepted:
+                self.handle_worker_command_result(
+                    "STOP", channel, False,
+                    "Worker bridge rejected STOP request."
+                )
             return
         if not self.transport.stop(channel):
             QMessageBox.warning(self, "Battery", "STOPコマンドを送信できませんでした。")
             return
-        targets = (1, 2) if channel is None else (channel,)
         for ch in targets:
             self._status(ch, "STOPPING")
 
     def poll_serial(self):
+        if self._worker_mode:
+            # Serial reads and interruption detection are owned by the worker.
+            return
         if getattr(self.transport, "interrupted", False):
             if not self._transport_interruption_handled:
                 self._transport_interruption_handled = True
-                # Stop UI polling and preserve active Anonymous captures as
-                # incomplete; the serial handle remains available for explicit
-                # operator disconnect and G2 close/retry.
+                # Stop UI polling. set_connected(False) finalizes active
+                # Anonymous captures as incomplete while preserving the G2
+                # serial handle for explicit disconnect/close retry.
                 self.set_connected(False)
                 for ch in (1, 2):
                     self.latest_status[ch] = "ERROR"
@@ -393,25 +552,95 @@ class BatteryTab(QWidget):
                         f"Battery serial interrupted: {self.transport.last_error}"
                     )
             return
-        for line in self.transport.read_lines():
+        self._process_received_lines(self.transport.read_lines())
+
+    def handle_worker_lines(self, lines):
+        try:
+            # Preserve the complete received batch before STATUS processing can
+            # finalize an anonymous RawLog capture.
+            self._capture_worker_batch_raw(lines)
+            self._process_received_lines(lines, capture_raw=False)
+        except Exception as exc:
+            logger.exception("Battery GUI failed to process worker serial batch")
+            self._batch_processing_failed = True
+            self._set_controls_enabled(self._connected)
+            for ch in (1, 2):
+                self.latest_status[ch] = "ERROR"
+                self.status_labels[f"CH{ch}"].setText(
+                    f"CH{ch}: GUI PROCESSING FAILED"
+                )
+                self.result_labels[f"CH{ch}"].setText(
+                    f"CH{ch} Result: GUI PROCESSING FAILED / DB登録不可"
+                )
+            self.status_labels["ALL"].setText(
+                "ALL: GUI PROCESSING FAILED / DISCONNECT REQUIRED"
+            )
+            if self.worker_bridge is not None:
+                self.worker_bridge.acknowledge_batch(
+                    False, str(exc)
+                )
+            return
+
+        # Worker polling remains paused until the entire batch is processed.
+        if self.worker_bridge is not None:
+            self.worker_bridge.acknowledge_batch(True, "")
+
+    def _capture_worker_batch_raw(self, lines):
+        for line in lines:
+            raw_line = line
+            text = line.strip()
+            targets = ()
+
+            if text.startswith("STATUS"):
+                targets = (1, 2)
+            elif text.startswith("DATA,"):
+                sample = BatterySerial.parse_data(text)
+                if sample is not None:
+                    targets = (sample.channel,)
+                else:
+                    parts = text.split(",")
+                    try:
+                        raw_channel = int(
+                            parts[2].replace("\\x00", "").strip()
+                            .upper().replace("CH", "")
+                        )
+                    except (IndexError, TypeError, ValueError):
+                        raw_channel = None
+                    targets = (
+                        (raw_channel,)
+                        if raw_channel in (1, 2)
+                        else (1, 2)
+                    )
+            else:
+                targets = (1, 2)
+
+            for ch in targets:
+                if (
+                    ch in (1, 2)
+                    and self._is_anonymous_measurement(ch)
+                    and self._capture_active[ch]
+                ):
+                    self._raw_capture[ch].append(raw_line)
+
+    def _process_received_lines(self, lines, capture_raw=True):
+        for line in lines:
             raw_line = line
             text = line.strip()
             if text.startswith("STATUS"):
-                if self.anonymous_mode:
-                    for ch in (1, 2):
-                        if self._capture_active[ch]:
-                            self._raw_capture[ch].append(raw_line)
+                for ch in (1, 2):
+                    if capture_raw and self._is_anonymous_measurement(ch) and self._capture_active[ch]:
+                        self._raw_capture[ch].append(raw_line)
                 parts = text.split(',')
                 if len(parts) >= 3:
                     self._status(1, parts[1])
                     self._status(2, parts[2])
                 continue
-            sample = self.transport.parse_data(text)
+            sample = BatterySerial.parse_data(text)
             if sample is None:
                 # Preserve malformed DATA frames too. If the channel field is
                 # still readable, attach the exact line to that channel;
                 # otherwise retain it in every active channel capture.
-                if self.anonymous_mode and text.startswith("DATA,"):
+                if text.startswith("DATA,"):
                     parts = text.split(",")
                     try:
                         raw_channel = int(parts[2].strip().upper().replace("CH", ""))
@@ -419,17 +648,16 @@ class BatteryTab(QWidget):
                         raw_channel = None
                     targets = (raw_channel,) if raw_channel in (1, 2) else (1, 2)
                     for target in targets:
-                        if self._capture_active[target]:
+                        if capture_raw and self._is_anonymous_measurement(target) and self._capture_active[target]:
                             self._raw_capture[target].append(raw_line)
                 continue
             ch = sample.channel
             if ch not in self.samples:
-                if self.anonymous_mode:
-                    for target in (1, 2):
-                        if self._capture_active[target]:
-                            self._raw_capture[target].append(raw_line)
+                for target in (1, 2):
+                    if capture_raw and self._is_anonymous_measurement(target) and self._capture_active[target]:
+                        self._raw_capture[target].append(raw_line)
                 continue
-            if self.anonymous_mode and self._capture_active[ch]:
+            if capture_raw and self._is_anonymous_measurement(ch) and self._capture_active[ch]:
                 self._raw_capture[ch].append(raw_line)
             prefix = f"CH{ch}"
             self.samples[ch].append(sample)
@@ -439,10 +667,108 @@ class BatteryTab(QWidget):
             self.live_labels[(prefix, "Time")].setText(f"{prefix} Time: {sample.elapsed_sec:.1f} s")
             if str(sample.state).strip().upper() == "COMPLETE":
                 self._status(ch, "COMPLETE")
-            elif str(sample.state).strip().upper() in ("ERROR", "CANCEL", "CANCELLED", "STOPPED"):
+            elif str(sample.state).strip().upper() in ("ERROR", "CANCEL", "CANCELLED", "STOPPED", "TIMEOUT"):
                 self._status(ch, sample.state)
             else:
                 self.result_labels[prefix].setText(f"{prefix} Result: {len(self.samples[ch])} samples / latest {sample.voltage:.3f} V, {sample.current:.3f} A")
+
+    def handle_worker_command_result(self, action, channel, success, message):
+        action = str(action).strip().upper()
+
+        request_key = self._command_key(channel)
+
+        if action == "START":
+            targets = self._pending_start_requests.pop(request_key, None)
+            self._sync_pending_compatibility_fields()
+            if targets is None:
+                return
+            if not success:
+                for ch in targets:
+                    self.measurement_anonymous[ch] = False
+                    self.measurement_instance_id[ch] = None
+                    self._instance_combo(ch).setEnabled(True)
+                    self._status(ch, "ERROR")
+                self._set_controls_enabled(self._connected)
+                QMessageBox.warning(
+                    self, "Battery START",
+                    "STARTコマンドを送信できませんでした。\n" + str(message)
+                )
+                return
+            for ch in targets:
+                if self._is_anonymous_measurement(ch):
+                    self._raw_capture[ch] = []
+                    self._capture_active[ch] = True
+                    self._capture_terminal_status[ch] = None
+                    self.local_raw_log_ids[ch] = None
+            self._update_register_button()
+            return
+
+        if action == "STOP":
+            pending = self._pending_stop_requests.pop(request_key, None)
+            self._sync_pending_compatibility_fields()
+            if pending is None:
+                return
+            targets, previous_status = pending
+            if not success:
+                # Restore the pre-request status; STOPPING was provisional.
+                for ch in targets:
+                    previous = previous_status.get(ch, "ERROR")
+                    self.latest_status[ch] = previous
+                    self.status_labels[f"CH{ch}"].setText(
+                        f"CH{ch}: {previous}"
+                    )
+                self.status_labels["ALL"].setText(
+                    f"ALL: {self.latest_status[1]} / {self.latest_status[2]}"
+                )
+                self._update_register_button()
+                self._set_controls_enabled(self._connected)
+                QMessageBox.warning(
+                    self, "Battery STOP",
+                    "STOPコマンドを送信できませんでした。\n" + str(message)
+                )
+            return
+
+    def handle_worker_interruption(self, message):
+        if self._transport_interruption_handled:
+            return
+        self._transport_interruption_handled = True
+        # Do not call set_connected(False) here: worker batch lines have
+        # already been captured, and finalization must happen only afterward.
+        self._connected = False
+        self._set_controls_enabled(False)
+        if not self._worker_mode:
+            self.timer.stop()
+        terminal_statuses = {
+            "COMPLETE", "STOPPED", "STOP", "TIMEOUT",
+            "CANCEL", "CANCELLED", "ERROR",
+        }
+        for ch in (1, 2):
+            current_status = str(self.latest_status[ch]).strip().upper()
+            is_terminal = current_status in terminal_statuses
+
+            if not is_terminal:
+                self.latest_status[ch] = "ERROR"
+                self.status_labels[f"CH{ch}"].setText(
+                    f"CH{ch}: SERIAL INTERRUPTED"
+                )
+                self.result_labels[f"CH{ch}"].setText(
+                    f"CH{ch} Result: SERIAL INTERRUPTED / DB登録不可"
+                )
+
+            # Preserve an already-recorded terminal outcome if RawLog save
+            # previously failed; otherwise unfinished captures are incomplete.
+            if self._is_anonymous_measurement(ch) and self._capture_active[ch]:
+                terminal = (
+                    self._capture_terminal_status[ch]
+                    or (current_status if is_terminal else "DISCONNECTED_INCOMPLETE")
+                )
+                self._finalize_anonymous_raw_log(ch, terminal)
+        self.status_labels["ALL"].setText(
+            "ALL: SERIAL INTERRUPTED / DISCONNECT REQUIRED"
+        )
+        parent = self.parent()
+        if parent is not None and hasattr(parent, "_log_event"):
+            parent._log_event(str(message))
 
     @staticmethod
     def _stats(samples):
@@ -479,14 +805,14 @@ class BatteryTab(QWidget):
 
     def register_results(self):
         if not self.database_available or not self.db_path:
-            QMessageBox.information(self, "Anonymous Mode", "Database registration is unavailable. The original local RawLog is retained instead.")
+            QMessageBox.information(self, "Database Unavailable", "Database registration is unavailable. The original local RawLog is retained instead.")
             return
         completed = []
         for ch in (1, 2):
             if not self.completed[ch]:
                 continue
-            iid = self.ch1_instance.currentData() if ch == 1 else self.ch2_instance.currentData()
-            if self.samples[ch] and iid:
+            iid = self.measurement_instance_id[ch]
+            if not self._is_anonymous_measurement(ch) and self.samples[ch] and iid is not None:
                 completed.append((ch, iid, self._stats(self.samples[ch])))
         if not completed:
             QMessageBox.warning(self, "Battery Result", "正常終了(COMPLETE)した測定がありません。")
@@ -495,13 +821,16 @@ class BatteryTab(QWidget):
             return
         try:
             with self._db() as db:
+                # Explicit migration only after operator confirmation; never at startup.
+                ensure_battery_session_schema(db)
                 for ch, iid, stats in completed:
                     n, av, ai, ap, mi, mp, dur, cap, energy = stats
                     sid = int(uuid.uuid4().int % 2147483647)
                     start = self.session_started[ch] or datetime.now().isoformat(timespec="seconds")
                     end = datetime.now().isoformat(timespec="seconds")
                     self._insert_available(db, "measurement_session", {
-                        "session_id": sid, "instance_id": iid, "device_type": "EVALUATION",
+                        "session_id": sid, "instance_id": None,
+                        "battery_instance_id": iid, "device_type": "EVALUATION",
                         "device_model": "BATTERY_5A", "firmware_version": "UNKNOWN",
                         "start_datetime": start, "end_datetime": end, "operator": "USER",
                         "result": "COMPLETE", "notes": f"Integrated Battery UI CH{ch}; manual result registration"
@@ -522,6 +851,8 @@ class BatteryTab(QWidget):
             QMessageBox.information(self, "Battery Result", "COMPLETEしたMeasurementとBenchmark Resultを登録しました。")
             for ch, _, _ in completed:
                 self.completed[ch] = False
+                self.measurement_instance_id[ch] = None
+                self.measurement_anonymous[ch] = False
                 self.result_labels[f"CH{ch}"].setText(f"CH{ch} Result: REGISTERED")
             self._update_register_button()
         except sqlite3.Error as exc:
@@ -529,7 +860,7 @@ class BatteryTab(QWidget):
 
     def open_database(self):
         if not self.database_available or not self.db_path:
-            QMessageBox.information(self, "Anonymous Mode", "Battery database functions are unavailable in Anonymous Mode.")
+            QMessageBox.information(self, "Database Unavailable", "Battery database functions are unavailable. No database was created or repaired.")
             return
         dialog = BatteryDatabaseDialog(self.db_path, self)
         dialog.exec_()

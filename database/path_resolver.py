@@ -15,12 +15,19 @@ class DatabasePathError(RuntimeError):
 
 
 def configure_shared_database_path(project_root: str | os.PathLike[str]) -> Path:
-    """Set one default DB path shared by all Git worktrees of this repository.
+    """Configure the DB path without creating, opening, or searching for a DB.
 
-    An explicit MINI4WD_DB_PATH always wins. Otherwise, locate the common Git
-    directory and use the main checkout's database/mini4wd.db. In a source
-    archive without Git metadata, use project_root/database/mini4wd.db.
-    This function only configures a path; it never creates or opens a DB.
+    An explicit MINI4WD_DB_PATH always wins. Otherwise, use the checkout that
+    contains project_root (including the common Git directory for linked
+    worktrees). A separate clone is an independent checkout and therefore
+    resolves to its own database/mini4wd.db; Git cannot safely infer that a
+    different clone's database is the operator's intended shared database.
+    Set MINI4WD_DB_PATH explicitly when launching from a separate clone or
+    another environment that must use a specific existing database.
+
+    In a source archive without Git metadata, use
+    project_root/database/mini4wd.db. This function only configures a path; it
+    never creates or opens a DB.
     """
     configured = os.environ.get(DB_PATH_ENV)
     if configured is not None and configured.strip():

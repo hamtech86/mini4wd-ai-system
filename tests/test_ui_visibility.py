@@ -4,6 +4,7 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtCore import Qt
+from PyQt5 import sip
 from PyQt5.QtWidgets import QApplication, QPushButton, QScrollArea
 
 
@@ -11,17 +12,20 @@ def _app():
     return QApplication.instance() or QApplication([])
 
 
-def test_base_main_window_initial_size_fits_available_screen():
+def test_base_main_window_preserves_confirmed_initial_size():
     from ui.main_window import MainWindow
 
     app = _app()
     window = MainWindow({"database_available": False, "database_error": "test-only"})
     try:
-        available = app.primaryScreen().availableGeometry()
-        assert window.width() <= available.width()
-        assert window.height() <= available.height()
+        assert window.size().width() == 700
+        assert window.size().height() == 1080
+        assert window.minimumSize().width() == 620
+        assert window.minimumSize().height() == 600
     finally:
         window.close()
+        app.processEvents()
+        sip.delete(window)
 
 
 def test_battery_operation_controls_are_present_and_scroll_reachable():
@@ -87,8 +91,11 @@ def test_integrated_main_window_keeps_operator_controls_in_composition(monkeypat
             "ui_log", "error_code_label", "error_message_label",
         )
         assert all(getattr(window, name, None) is not None for name in required)
-        available = app.primaryScreen().availableGeometry()
-        assert window.width() <= available.width()
-        assert window.height() <= available.height()
+        assert window.size().width() == 700
+        assert window.size().height() == 1080
+        assert window.minimumSize().width() == 620
+        assert window.minimumSize().height() == 600
     finally:
         window.close()
+        app.processEvents()
+        sip.delete(window)

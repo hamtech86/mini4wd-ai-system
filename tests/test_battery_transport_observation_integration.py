@@ -66,6 +66,48 @@ def test_battery_serial_records_exact_bytes_before_legacy_decode(tmp_path, monke
     ]
 
 
+def test_battery_serial_read_lines_respects_max_lines(monkeypatch):
+    port = FakeSerialPort()
+    monkeypatch.setattr(
+        battery_serial_module, "serial", SimpleNamespace(Serial=lambda *a, **k: port)
+    )
+    transport = BatterySerial()
+    assert transport.connect()
+
+    first = transport.read_lines(max_lines=2)
+    assert len(first) == 2
+    assert len(port.pending) == 1
+
+    second = transport.read_lines(max_lines=1)
+    assert len(second) == 1
+    assert port.pending == []
+    assert transport.disconnect() is True
+
+
+def test_battery_serial_read_lines_zero_limit_does_not_read(monkeypatch):
+    port = FakeSerialPort()
+    monkeypatch.setattr(
+        battery_serial_module, "serial", SimpleNamespace(Serial=lambda *a, **k: port)
+    )
+    transport = BatterySerial()
+    assert transport.connect()
+
+    assert transport.read_lines(max_lines=0) == []
+    assert len(port.pending) == 3
+    assert transport.disconnect() is True
+
+
+def test_battery_serial_read_lines_rejects_invalid_limit():
+    transport = BatterySerial()
+    for value in (-1, True, 1.5, "2"):
+        try:
+            transport.read_lines(max_lines=value)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"invalid max_lines accepted: {value!r}")
+
+
 def test_battery_serial_retries_pending_observation_before_next_read(monkeypatch):
     port = FakeSerialPort()
     port.pending = [b"first\r\n", b"second\r\n"]
@@ -249,3 +291,60 @@ def test_interruption_retry_does_not_resume_serial_reads(monkeypatch):
     assert port.in_waiting_calls == first_read_count
     assert transport.disconnect() is True
     assert not transport.connected
+
+
+
+def test_serial_close_failure_retries_without_reclosing_g2_writer(monkeypatch):
+    class CloseOncePort(FakeSerialPort):
+        def __init__(self):
+            super().__init__()
+            self.close_calls = 0
+
+        def close(self):
+            self.close_calls += 1
+            if self.close_calls == 1:
+                raise OSError("simulated serial close failure")
+            self.closed = True
+
+    port = CloseOncePort()
+    monkeypatch.setattr(
+        battery_serial_module, "serial", SimpleNamespace(Serial=lambda *a, **k: port)
+    )
+
+    class CloseCountingWriter:
+        def __init__(self, store):
+            self.stream_id = "test-stream"
+            self.close_calls = 0
+
+        def close(self):
+            self.close_calls += 1
+
+    writer_holder = []
+
+    def make_writer(store):
+        writer = CloseCountingWriter(store)
+        writer_holder.append(writer)
+        return writer
+
+    monkeypatch.setattr(
+        battery_serial_module, "TransportObservationWriter", make_writer
+    )
+
+    transport = BatterySerial()
+    transport.set_transport_observation_store(object())
+    assert transport.connect()
+
+    writer = writer_holder[0]
+    assert transport.disconnect() is False
+    assert transport.connected is True
+    assert transport.serial is port
+    assert transport._serial_close_pending is True
+    assert writer.close_calls == 1
+    assert port.close_calls == 1
+
+    assert transport.disconnect() is True
+    assert transport.connected is False
+    assert transport.serial is None
+    assert transport._serial_close_pending is False
+    assert writer.close_calls == 1
+    assert port.close_calls == 2
