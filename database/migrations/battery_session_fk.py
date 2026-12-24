@@ -39,7 +39,7 @@ CREATE TABLE measurement_session_new (
 """
 
 
-class BatterySessionSchemaError(RuntimeError):
+class BatterySessionSchemaError(sqlite3.DatabaseError):
     """Raised when the existing DB cannot be migrated without guessing."""
 
 
