@@ -25,6 +25,7 @@ class AsyncTransportObservationWriter:
         self._queue = queue.Queue(maxsize=capacity)
         self._retry_interval = retry_interval
         self._failure = None
+        self._overflowed = False
         self._closed = False
         self._close_enqueued = False
         self._thread = threading.Thread(
@@ -48,8 +49,10 @@ class AsyncTransportObservationWriter:
         try:
             self._queue.put_nowait(("bytes", bytes(raw_bytes)))
         except queue.Full as exc:
+            # Serial bytes were already consumed. Latch loss for explicit GAP on close.
+            self._overflowed = True
             raise RuntimeError(
-                "G2 observation queue overflow; stream must be marked interrupted"
+                "G2 observation queue overflow; raw bytes lost and stream interrupted"
             ) from exc
 
     def record_gap(self, reason):
@@ -79,6 +82,10 @@ class AsyncTransportObservationWriter:
             return
         if not self._close_enqueued:
             self.flush(timeout)
+            if self._overflowed:
+                self._queue.put(("gap", "async G2 queue overflow: host-read bytes not persisted"), timeout=max(0.1, timeout))
+                self._queue.put(("interruption", "async G2 observation queue overflow"), timeout=max(0.1, timeout))
+                self.flush(timeout)
             self._queue.put(self._CLOSE, timeout=max(0.1, timeout))
             self._close_enqueued = True
         self._thread.join(timeout)
@@ -97,8 +104,23 @@ class AsyncTransportObservationWriter:
             item = self._queue.get()
             try:
                 if item is self._CLOSE:
-                    self._writer.close()
-                    return
+                    while True:
+                        try:
+                            self._writer.close()
+                            return
+                        except PendingObservationError as exc:
+                            pending = getattr(exc.writer, "_pending", None)
+                            pending_type = pending[0].get("event_type") if isinstance(pending, tuple) and pending and isinstance(pending[0], dict) else None
+                            try:
+                                exc.writer.retry_pending()
+                            except Exception:
+                                time.sleep(self._retry_interval)
+                                continue
+                            if pending_type == "STREAM_CLOSED":
+                                return
+                        except Exception as exc:
+                            self._failure = f"{type(exc).__name__}: {exc}"
+                            return
                 kind, value = item
                 while True:
                     try:

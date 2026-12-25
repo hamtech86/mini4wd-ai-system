@@ -206,8 +206,9 @@ class BatterySerial:
                     # parser normalization. Empty reads are valid observations.
                     self._observation_writer.record_bytes(raw)
                 except Exception as exc:
-                    self._observation_pending = True
-                    self.last_error = f"G2 observation write pending: {type(exc).__name__}: {exc}"
+                    # Bytes have already been consumed from serial. Latch interruption;
+                    # adapter close emits explicit GAP on queue overflow.
+                    self._mark_interrupted(exc)
                     return lines
             # Preserve the legacy decoded-line interface for the UI and
             # Anonymous RawLog. The original bytes are independently stored.

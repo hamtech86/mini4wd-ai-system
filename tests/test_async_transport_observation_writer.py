@@ -67,3 +67,17 @@ def test_flush_timeout_does_not_claim_clean_close():
         writer.flush(timeout=0.01)
     writer.close(timeout=2)
     assert raw.closed
+
+
+def test_overflow_close_persists_gap_and_interruption_before_closed():
+    raw = FakeWriter(delay=0.15)
+    writer = AsyncTransportObservationWriter(raw, capacity=1)
+    writer.record_bytes(b"already-reading")
+    time.sleep(0.02)  # let the worker take the first item
+    writer.record_bytes(b"queued")
+    with pytest.raises(RuntimeError, match="raw bytes lost"):
+        writer.record_bytes(b"lost-at-overflow")
+    writer.close(timeout=3)
+    kinds = [event[0] for event in raw.events]
+    assert kinds == ["bytes", "bytes", "gap", "interruption", "closed"]
+    assert raw.closed
