@@ -52,6 +52,8 @@ def test_slow_storage_does_not_block_enqueue_until_queue_capacity():
     assert elapsed < 0.08
     with pytest.raises(RuntimeError, match="queue overflow"):
         writer.record_bytes(b"three")
+    with pytest.raises(RuntimeError, match="queue overflow"):
+        writer.record_bytes(b"four")
     # Overflow is explicit; the caller must latch interruption, not silently
     # claim a complete stream.
     writer._thread.join(timeout=1)
