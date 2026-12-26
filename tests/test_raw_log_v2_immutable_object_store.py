@@ -328,3 +328,31 @@ def test_put_bytes_many_file_fsync_failure_does_not_publish_final_objects(tmp_pa
     assert not (tmp_path / hashlib.sha256(b"first").hexdigest()).exists()
     assert not (tmp_path / hashlib.sha256(b"second").hexdigest()).exists()
     assert list(tmp_path.glob(".rawlog-v2-staging-*")) == []
+
+
+
+def test_put_bytes_many_exposes_stage_timing_counters(tmp_path):
+    store = ImmutableObjectStore(tmp_path)
+
+    store.put_bytes_many((b"alpha", b"beta", b"gamma"))
+
+    metrics = {
+        name: (calls, total_ms, max_ms)
+        for name, calls, total_ms, max_ms in store.storage_stage_metrics()
+    }
+    expected_stages = {
+        "payload_hash",
+        "root_open_verify",
+        "existing_object_read_hash",
+        "staging_write",
+        "file_fsync",
+        "staged_read_hash",
+        "publish_link",
+        "directory_fsync",
+        "final_read_hash",
+    }
+    assert expected_stages <= set(metrics)
+    assert metrics["file_fsync"][0] == 6
+    assert metrics["directory_fsync"][0] == 1
+    assert metrics["staging_write"][0] == 6
+    assert all(total >= 0 and maximum >= 0 for _, total, maximum in metrics.values())
