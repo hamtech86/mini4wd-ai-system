@@ -221,3 +221,39 @@ def test_batch_retry_reuses_same_observation_ids_and_ordinals(tmp_path, monkeypa
     assert len(received) == 2
     assert [event["ordinal"] for event in received] == [1, 2]
     assert snapshot.complete
+
+def test_batch_retry_after_publication_but_before_ack_is_idempotent(tmp_path, monkeypatch):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    real_put_many = store.put_bytes_many
+    calls = {"count": 0}
+
+    def publish_then_lose_ack(payloads):
+        calls["count"] += 1
+        result = real_put_many(payloads)
+        if calls["count"] == 1:
+            raise OSError("simulated acknowledgement loss after durable publication")
+        return result
+
+    monkeypatch.setattr(store, "put_bytes_many", publish_then_lose_ack)
+    with pytest.raises(PendingObservationError) as caught:
+        writer.record_bytes_batch((b"one", b"two", b"one"))
+    pending_writer = caught.value.writer
+    pending_events = pending_writer._pending_batch[0]
+    published_hashes_before_retry = set(store.iter_content_hashes())
+
+    monkeypatch.setattr(store, "put_bytes_many", real_put_many)
+    receipts = pending_writer.retry_pending()
+    assert [receipt.observation_id for receipt in receipts] == [
+        event["observation_id"] for event in pending_events
+    ]
+    assert [receipt.ordinal for receipt in receipts] == [1, 2, 3]
+    assert set(store.iter_content_hashes()) == published_hashes_before_retry
+
+    pending_writer.close()
+    snapshot = read_transport_stream(store, writer.stream_id)
+    received = [event for event in snapshot.events if event["event_type"] == "BYTES_RECEIVED"]
+    assert len(received) == 3
+    assert [event["ordinal"] for event in received] == [1, 2, 3]
+    assert len({event["observation_id"] for event in received}) == 3
+    assert snapshot.complete
