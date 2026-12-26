@@ -147,3 +147,54 @@ def test_closed_stream_rejects_more_events(tmp_path):
     writer.close()
     with pytest.raises(TransportObservationError):
         writer.record_bytes(b"late")
+
+
+
+def test_batch_bytes_preserve_individual_events_and_order(tmp_path):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    receipts = writer.record_bytes_batch((b"ch1", b"ch2", b"ch1-next", b""))
+    assert [receipt.ordinal for receipt in receipts] == [1, 2, 3, 4]
+    assert [receipt.byte_length for receipt in receipts] == [3, 3, 8, 0]
+    writer.close()
+
+    snapshot = read_transport_stream(store, writer.stream_id)
+    received = [event for event in snapshot.events if event["event_type"] == "BYTES_RECEIVED"]
+    assert [store.get_bytes(event["payload_locator"]) for event in received] == [
+        b"ch1", b"ch2", b"ch1-next", b""
+    ]
+    assert [event["ordinal"] for event in received] == [1, 2, 3, 4]
+    assert len({event["observation_id"] for event in received}) == 4
+    assert snapshot.complete
+
+
+def test_batch_retry_reuses_same_observation_ids_and_ordinals(tmp_path, monkeypatch):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    real_put_many = store.put_bytes_many
+    calls = {"count": 0}
+
+    def fail_once(payloads):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OSError("injected batch publication failure")
+        return real_put_many(payloads)
+
+    monkeypatch.setattr(store, "put_bytes_many", fail_once)
+    with pytest.raises(PendingObservationError) as caught:
+        writer.record_bytes_batch((b"one", b"two"))
+    pending_writer = caught.value.writer
+    pending_events = pending_writer._pending_batch[0]
+
+    monkeypatch.setattr(store, "put_bytes_many", real_put_many)
+    retried = pending_writer.retry_pending()
+    assert [receipt.ordinal for receipt in retried] == [1, 2]
+    assert [receipt.observation_id for receipt in retried] == [
+        event["observation_id"] for event in pending_events
+    ]
+    writer.close()
+    snapshot = read_transport_stream(store, writer.stream_id)
+    received = [event for event in snapshot.events if event["event_type"] == "BYTES_RECEIVED"]
+    assert len(received) == 2
+    assert [event["ordinal"] for event in received] == [1, 2]
+    assert snapshot.complete

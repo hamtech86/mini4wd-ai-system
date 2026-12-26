@@ -34,6 +34,31 @@ class FakeSerialPort:
         self.closed = True
 
 
+class SynchronousObservationAdapter:
+    """Preserve unit-test control over writer failures; async behavior has dedicated tests."""
+    def __init__(self, writer):
+        self.writer = writer
+
+    @property
+    def stream_id(self):
+        return self.writer.stream_id
+
+    def record_bytes(self, raw_bytes):
+        return self.writer.record_bytes(raw_bytes)
+
+    def record_gap(self, reason):
+        return self.writer.record_gap(reason)
+
+    def record_interruption(self, reason):
+        return self.writer.record_interruption(reason)
+
+    def retry_pending(self):
+        return self.writer.retry_pending()
+
+    def close(self):
+        return self.writer.close()
+
+
 def test_battery_serial_records_exact_bytes_before_legacy_decode(tmp_path, monkeypatch):
     port = FakeSerialPort()
     monkeypatch.setattr(
@@ -108,7 +133,12 @@ def test_battery_serial_read_lines_rejects_invalid_limit():
             raise AssertionError(f"invalid max_lines accepted: {value!r}")
 
 
-def test_battery_serial_retries_pending_observation_before_next_read(monkeypatch):
+def test_battery_serial_latches_interruption_after_observation_failure(monkeypatch):
+    monkeypatch.setattr(
+        battery_serial_module,
+        "AsyncTransportObservationWriter",
+        SynchronousObservationAdapter,
+    )
     port = FakeSerialPort()
     port.pending = [b"first\r\n", b"second\r\n"]
     monkeypatch.setattr(
@@ -143,12 +173,20 @@ def test_battery_serial_retries_pending_observation_before_next_read(monkeypatch
 
     assert transport.read_lines() == []
     assert observed == [b"first\r\n"]
-    assert transport.read_lines() == ["second\r\n"]
-    assert observed == [b"first\r\n", b"second\r\n"]
+    # Retry the pending event, but fail closed instead of resuming reads.
+    assert transport.read_lines() == []
+    assert transport.interrupted
+    assert observed == [b"first\r\n"]
+    assert port.pending == [b"second\r\n"]
     assert transport.disconnect() is True
 
 
 def test_disconnect_keeps_connection_when_stream_close_is_unacknowledged(monkeypatch):
+    monkeypatch.setattr(
+        battery_serial_module,
+        "AsyncTransportObservationWriter",
+        SynchronousObservationAdapter,
+    )
     port = FakeSerialPort()
     port.pending = []
     monkeypatch.setattr(
@@ -247,6 +285,11 @@ def test_battery_serial_records_interruption_for_readline_exception(tmp_path, mo
 
 
 def test_interruption_retry_does_not_resume_serial_reads(monkeypatch):
+    monkeypatch.setattr(
+        battery_serial_module,
+        "AsyncTransportObservationWriter",
+        SynchronousObservationAdapter,
+    )
     port = RaisingReadPort("in_waiting")
     monkeypatch.setattr(
         battery_serial_module, "serial", SimpleNamespace(Serial=lambda *a, **k: port)
