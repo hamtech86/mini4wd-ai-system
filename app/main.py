@@ -706,6 +706,22 @@ class MainWindow(BaseMainWindow):
     def _battery_worker_error(self, message):
         self._log_event(f"Battery Worker: {message}")
 
+    def _battery_worker_metrics_updated(self, metrics):
+        histogram = ",".join(
+            f"{size}:{count}" for size, count in metrics.batch_size_histogram
+        ) or "-"
+        self._log_event(
+            "Battery G2 metrics: "
+            f"accepted={metrics.accepted_records}/{metrics.accepted_bytes}B "
+            f"persisted={metrics.persisted_records}/{metrics.persisted_bytes}B "
+            f"queue={metrics.queue_depth}/{metrics.queue_high_water}/{metrics.capacity} "
+            f"batches={metrics.batches}[{histogram}] "
+            f"storage_max={metrics.storage_latency_max_ms:.1f}ms "
+            f"terminal_max={metrics.terminal_latency_max_ms:.1f}ms "
+            f"retries={metrics.retry_count} failures={metrics.failure_count} "
+            f"overflows={metrics.overflow_count}"
+        )
+
     def _selected_motor_spec(self):
         if not self.database_available or not self.db_path:
             return {}
