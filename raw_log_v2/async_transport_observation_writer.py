@@ -38,6 +38,8 @@ class WriterMetrics:
     overflow_count: int
     terminal_enqueued: int
     terminal_acknowledged: int
+    terminal_latency_total_ms: float
+    terminal_latency_max_ms: float
     close_latency_ms: float
 
 
@@ -67,6 +69,7 @@ class AsyncTransportObservationWriter:
             "storage_latency_max_ms": 0.0, "retry_count": 0,
             "failure_count": 0, "overflow_count": 0,
             "terminal_enqueued": 0, "terminal_acknowledged": 0,
+            "terminal_latency_total_ms": 0.0, "terminal_latency_max_ms": 0.0,
             "close_latency_ms": 0.0,
         }
         self._thread = threading.Thread(
@@ -123,6 +126,14 @@ class AsyncTransportObservationWriter:
     def _record_failure(self):
         with self._metrics_lock:
             self._metrics["failure_count"] += 1
+
+    def _record_terminal_latency(self, started):
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        with self._metrics_lock:
+            self._metrics["terminal_latency_total_ms"] += elapsed_ms
+            self._metrics["terminal_latency_max_ms"] = max(
+                self._metrics["terminal_latency_max_ms"], elapsed_ms
+            )
 
     def _record_storage(self, started, records=0, byte_count=0, batch_size=0):
         elapsed_ms = (time.monotonic() - started) * 1000.0
@@ -234,14 +245,12 @@ class AsyncTransportObservationWriter:
                         started = time.monotonic()
                         try:
                             self._writer.close()
-                            self._record_storage(started)
                             return
                         except PendingObservationError as exc:
                             pending = getattr(exc.writer, "_pending", None)
                             pending_type = pending[0].get("event_type") if isinstance(pending, tuple) and pending and isinstance(pending[0], dict) else None
                             self._retry_until_acknowledged(exc.writer)
                             if pending_type == "STREAM_CLOSED":
-                                self._record_storage(started)
                                 return
                         except Exception as exc:
                             self._failure = f"{type(exc).__name__}: {exc}"
@@ -273,7 +282,7 @@ class AsyncTransportObservationWriter:
                             self._record_failure()
                             return
                 finally:
-                    self._record_storage(started)
+                    self._record_terminal_latency(started)
                     self._queue.task_done()
                 continue
 
