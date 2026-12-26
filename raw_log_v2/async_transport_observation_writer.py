@@ -43,6 +43,7 @@ class WriterMetrics:
     terminal_latency_total_ms: float
     terminal_latency_max_ms: float
     close_latency_ms: float
+    storage_stage_metrics: tuple[tuple[str, int, float, float], ...] = ()
 
 
 class AsyncTransportObservationWriter:
@@ -94,11 +95,14 @@ class AsyncTransportObservationWriter:
             values["batch_size_histogram"] = tuple(
                 sorted(values["batch_size_histogram"].items())
             )
+        stage_snapshot = getattr(self._writer, "storage_stage_metrics", None)
+        stage_metrics = stage_snapshot() if callable(stage_snapshot) else ()
         return WriterMetrics(
             stream_id=self.stream_id,
             capacity=self._capacity,
             snapshot_monotonic=time.monotonic(),
             queue_depth=self._queue.qsize(),
+            storage_stage_metrics=stage_metrics,
             **values,
         )
 
