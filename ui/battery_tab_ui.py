@@ -274,6 +274,9 @@ class BatteryTab(QWidget):
             # This is called from the Worker connected_changed(True) signal,
             # emitted only after the transport connect succeeds.
             self._batch_processing_failed = False
+            # A new serial session gets an independent timing window.
+            self._worker_batch_received_ns = None
+            self._live_data_timing.reset()
             # A new serial session must be able to report its own interruption.
             self._transport_interruption_handled = False
         self._set_controls_enabled(self._connected)
