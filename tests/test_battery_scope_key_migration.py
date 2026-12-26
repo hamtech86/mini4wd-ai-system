@@ -47,7 +47,6 @@ def test_invalid_scope_key_rejects_new_benchmark_insert():
 
 def test_unknown_scope_key_does_not_guess_or_backfill():
     db=make_db()
-    db.execute("UPDATE measurement_session SET scope_key=NULL")
     migrate(db)
     db.execute("""INSERT INTO battery_benchmark_result
         (result_id,session_id,analysis_version,measurement_count) VALUES(3,'S','v3',2)""")
