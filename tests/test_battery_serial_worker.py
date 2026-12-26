@@ -936,3 +936,21 @@ def test_worker_emits_g2_metrics_at_low_rate_even_while_batch_ack_is_pending():
     # A second poll in the same five-second window must not flood the GUI log.
     worker._poll()
     assert len(metrics) == 1
+
+
+
+def test_worker_emits_final_metrics_when_transport_interrupts():
+    worker, fake = make_worker()
+    snapshot = object()
+    fake.observation_metrics = lambda: snapshot
+    fake.interrupted = True
+    worker._connected = True
+    worker._transport = fake
+    worker._last_metrics_emit = __import__("time").monotonic()
+    metrics = QSignalSpy(worker.metrics_updated)
+
+    worker._poll()
+
+    assert len(metrics) == 1
+    assert metrics[0][0] is snapshot
+    assert worker._interrupted_latched is True
