@@ -1,4 +1,5 @@
 import os
+import time
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -946,7 +947,7 @@ def test_worker_emits_final_metrics_when_transport_interrupts():
     fake.interrupted = True
     worker._connected = True
     worker._transport = fake
-    worker._last_metrics_emit = __import__("time").monotonic()
+    worker._last_metrics_emit = time.monotonic()
     metrics = QSignalSpy(worker.metrics_updated)
 
     worker._poll()
