@@ -31,6 +31,18 @@ def test_trigger_uses_session_scope_key_when_both_channels_populated():
     assert row==(1.22,1.12,0.1)
     assert db.execute("SELECT * FROM battery_benchmark_result WHERE result_id=1").fetchone()[-3:]==(1.4,1.3,0.1)
 
+def test_invalid_scope_key_rejects_new_benchmark_insert():
+    db=make_db()
+    migrate(db)
+    db.execute("UPDATE measurement_session SET scope_key=NULL")
+    db.execute("UPDATE measurement SET scope_key=NULL")
+    try:
+        db.execute("""INSERT INTO battery_benchmark_result
+            (result_id,session_id,analysis_version,measurement_count) VALUES(4,'S','bad',2)""")
+        assert False, "invalid Scope Key must be rejected"
+    except sqlite3.IntegrityError as exc:
+        assert "Scope Key" in str(exc)
+
 def test_unknown_scope_key_does_not_guess_or_backfill():
     db=make_db()
     db.execute("UPDATE measurement_session SET scope_key=NULL")
