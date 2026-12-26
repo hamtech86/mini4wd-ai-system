@@ -285,3 +285,46 @@ def test_root_path_replaced_by_symlink_fails_closed(tmp_path):
 
     with pytest.raises(object_store.RootIdentityError):
         store.get_bytes("0" * 64)
+
+
+
+def test_put_bytes_many_publishes_unique_objects_and_preserves_input_order(tmp_path):
+    store = ImmutableObjectStore(tmp_path)
+    payloads = (b"alpha", b"beta", b"alpha", b"")
+
+    receipts = store.put_bytes_many(payloads)
+
+    assert [receipt.content_hash for receipt in receipts] == [
+        hashlib.sha256(payload).hexdigest() for payload in payloads
+    ]
+    assert [store.get_bytes(receipt.content_hash) for receipt in receipts] == list(payloads)
+    assert len({receipt.content_hash for receipt in receipts}) == 3
+    assert receipts[0].created is True
+    assert receipts[2].created is True
+    assert list(tmp_path.glob(".rawlog-v2-staging-*")) == []
+
+
+def test_put_bytes_many_rejects_mutable_values_before_publication(tmp_path):
+    store = ImmutableObjectStore(tmp_path)
+    with pytest.raises(TypeError):
+        store.put_bytes_many((b"valid", bytearray(b"mutable")))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_put_bytes_many_file_fsync_failure_does_not_publish_final_objects(tmp_path, monkeypatch):
+    store = ImmutableObjectStore(tmp_path)
+    real_fsync = os.fsync
+    calls = {"count": 0}
+
+    def fail_second_file_fsync(fd):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise OSError("injected batch file fsync failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(object_store.os, "fsync", fail_second_file_fsync)
+    with pytest.raises(PublicationError):
+        store.put_bytes_many((b"first", b"second"))
+    assert not (tmp_path / hashlib.sha256(b"first").hexdigest()).exists()
+    assert not (tmp_path / hashlib.sha256(b"second").hexdigest()).exists()
+    assert list(tmp_path.glob(".rawlog-v2-staging-*")) == []

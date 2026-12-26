@@ -116,3 +116,27 @@ def test_overflow_close_persists_gap_and_interruption_before_closed():
     kinds = [event[0] for event in raw.events]
     assert kinds == ["bytes", "bytes", "gap", "interruption", "closed"]
     assert raw.closed
+
+
+class BatchFakeWriter(FakeWriter):
+    def __init__(self):
+        super().__init__()
+        self.batches = []
+
+    def record_bytes_batch(self, records):
+        self.batches.append(tuple(records))
+        for record in records:
+            self.events.append(("bytes", record))
+
+
+def test_async_writer_uses_batch_api_and_preserves_all_records():
+    raw = BatchFakeWriter()
+    writer = AsyncTransportObservationWriter(raw, capacity=64)
+    for index in range(20):
+        writer.record_bytes(f"sample-{index}".encode())
+    writer.close(timeout=2)
+
+    flattened = [record for batch in raw.batches for record in batch]
+    assert flattened == [f"sample-{index}".encode() for index in range(20)]
+    assert raw.closed
+    assert len(raw.batches) < 20

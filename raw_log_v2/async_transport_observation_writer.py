@@ -100,10 +100,12 @@ class AsyncTransportObservationWriter:
         self.flush()
 
     def _run(self):
+        deferred = None
         while True:
-            item = self._queue.get()
-            try:
-                if item is self._CLOSE:
+            item = deferred if deferred is not None else self._queue.get()
+            deferred = None
+            if item is self._CLOSE:
+                try:
                     while True:
                         try:
                             self._writer.close()
@@ -121,30 +123,82 @@ class AsyncTransportObservationWriter:
                         except Exception as exc:
                             self._failure = f"{type(exc).__name__}: {exc}"
                             return
-                kind, value = item
-                while True:
-                    try:
-                        if kind == "bytes":
-                            self._writer.record_bytes(value)
-                        elif kind == "gap":
-                            self._writer.record_gap(value)
-                        else:
-                            self._writer.record_interruption(value)
-                        break
-                    except PendingObservationError as exc:
-                        # The underlying writer retains this exact event. Retry it
-                        # until acknowledged, then advance to the next queue item.
-                        # Do not call record_bytes/record_gap again: retry_pending()
-                        # has already persisted the original event and advanced its ordinal.
+                finally:
+                    self._queue.task_done()
+            if not (isinstance(item, tuple) and item and item[0] == "bytes"):
+                try:
+                    kind, value = item
+                    while True:
+                        try:
+                            if kind == "gap":
+                                self._writer.record_gap(value)
+                            else:
+                                self._writer.record_interruption(value)
+                            break
+                        except PendingObservationError as exc:
+                            while True:
+                                try:
+                                    exc.writer.retry_pending()
+                                    break
+                                except Exception:
+                                    time.sleep(self._retry_interval)
+                            break
+                        except Exception as exc:
+                            self._failure = f"{type(exc).__name__}: {exc}"
+                            return
+                finally:
+                    self._queue.task_done()
+                continue
+
+            batch = [item[1]]
+            task_count = 1
+            # Coalesce adjacent byte observations without reordering terminal markers.
+            while len(batch) < 32:
+                try:
+                    following = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+                if isinstance(following, tuple) and following and following[0] == "bytes":
+                    batch.append(following[1])
+                    task_count += 1
+                else:
+                    deferred = following
+                    break
+            try:
+                if hasattr(self._writer, "record_bytes_batch"):
+                    while True:
+                        try:
+                            self._writer.record_bytes_batch(tuple(batch))
+                            break
+                        except PendingObservationError as exc:
+                            while True:
+                                try:
+                                    exc.writer.retry_pending()
+                                    break
+                                except Exception:
+                                    time.sleep(self._retry_interval)
+                            break
+                        except Exception as exc:
+                            self._failure = f"{type(exc).__name__}: {exc}"
+                            return
+                else:
+                    for raw in batch:
                         while True:
                             try:
-                                exc.writer.retry_pending()
+                                self._writer.record_bytes(raw)
                                 break
-                            except Exception:
-                                time.sleep(self._retry_interval)
-                        break
-                    except Exception as exc:
-                        self._failure = f"{type(exc).__name__}: {exc}"
-                        return
+                            except PendingObservationError as exc:
+                                while True:
+                                    try:
+                                        exc.writer.retry_pending()
+                                        break
+                                    except Exception:
+                                        time.sleep(self._retry_interval)
+                                break
+                            except Exception as exc:
+                                self._failure = f"{type(exc).__name__}: {exc}"
+                                return
             finally:
-                self._queue.task_done()
+                for _ in range(task_count):
+                    self._queue.task_done()
+

@@ -199,6 +199,105 @@ class ImmutableObjectStore:
                     # explicit inspection rather than risking deletion of evidence.
                     pass
 
+    def put_bytes_many(self, payloads: list[bytes]) -> tuple[StoredObject, ...]:
+        """Publish a batch of immutable objects with one directory durability sync.
+
+        Each file is fully written and fsynced before publication. All names are
+        linked into the verified directory, followed by one directory fsync and
+        a final hash/read-back verification. Repeating a partially completed
+        batch is safe because destinations are content addressed.
+        """
+        values = tuple(payloads)
+        if any(not isinstance(payload, bytes) for payload in values):
+            raise TypeError("all payloads must be immutable bytes")
+        if not values:
+            return ()
+
+        unique = {}
+        for payload in values:
+            unique.setdefault(self.digest(payload), payload)
+
+        staged = {}
+        created = {}
+        with self._verified_root_fd() as root_fd:
+            try:
+                for digest, payload in unique.items():
+                    try:
+                        existing = self._read_verified_at(root_fd, digest)
+                    except FileNotFoundError:
+                        existing = None
+                    if existing is not None:
+                        if existing != payload:
+                            raise ObjectConflictError(
+                                "content-addressed destination exists with different bytes"
+                            )
+                        created[digest] = False
+                        continue
+
+                    temporary_name = f".rawlog-v2-staging-{secrets.token_hex(16)}"
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                    try:
+                        fd = os.open(temporary_name, flags, 0o600, dir_fd=root_fd)
+                    except OSError as exc:
+                        raise PublicationError(f"staging file creation failed: {exc}") from exc
+                    staged[digest] = temporary_name
+                    try:
+                        view = memoryview(payload)
+                        while view:
+                            written = os.write(fd, view)
+                            if written <= 0:
+                                raise PublicationError("staging write made no progress")
+                            view = view[written:]
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+
+                    staged_bytes = self._read_regular_file_at(root_fd, temporary_name)
+                    if staged_bytes != payload or hashlib.sha256(staged_bytes).hexdigest() != digest:
+                        raise ObjectIntegrityError("staging read-back differs from input bytes")
+                    staged[digest] = temporary_name
+
+                published_any = False
+                for digest, temporary_name in staged.items():
+                    try:
+                        os.link(temporary_name, digest, src_dir_fd=root_fd,
+                                dst_dir_fd=root_fd, follow_symlinks=False)
+                        created[digest] = True
+                        published_any = True
+                    except FileExistsError:
+                        existing = self._read_verified_at(root_fd, digest)
+                        if existing != unique[digest]:
+                            raise ObjectConflictError(
+                                "concurrent publisher created a conflicting destination"
+                            )
+                        created[digest] = False
+
+                if published_any:
+                    os.fsync(root_fd)
+
+                for digest, payload in unique.items():
+                    final_bytes = self._read_verified_at(root_fd, digest)
+                    if final_bytes != payload:
+                        raise ObjectIntegrityError("published read-back differs from input bytes")
+            except ObjectStoreError:
+                raise
+            except OSError as exc:
+                raise PublicationError(f"batch object publication failed: {exc}") from exc
+            finally:
+                for temporary_name in staged.values():
+                    try:
+                        os.unlink(temporary_name, dir_fd=root_fd)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        pass
+
+        return tuple(
+            StoredObject(self.digest(payload), len(payload), self._root / self.digest(payload),
+                         created[self.digest(payload)])
+            for payload in values
+        )
+
     def get_bytes(self, content_hash: str) -> bytes:
         """Read and verify an object by its SHA-256 storage locator."""
         self._validate_hash(content_hash)
