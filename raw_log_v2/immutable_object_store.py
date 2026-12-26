@@ -298,7 +298,6 @@ class ImmutableObjectStore:
                         self._record_stage("staged_read_hash", verify_started)
                     staged[digest] = temporary_name
 
-                published_any = False
                 for digest, temporary_name in staged.items():
                     publish_started = time.perf_counter()
                     try:
@@ -306,7 +305,6 @@ class ImmutableObjectStore:
                             os.link(temporary_name, digest, src_dir_fd=root_fd,
                                     dst_dir_fd=root_fd, follow_symlinks=False)
                             created[digest] = True
-                            published_any = True
                         except FileExistsError:
                             existing = self._read_verified_at(root_fd, digest)
                             if existing != unique[digest]:
@@ -317,12 +315,15 @@ class ImmutableObjectStore:
                     finally:
                         self._record_stage("publish_link", publish_started)
 
-                if published_any:
-                    directory_fsync_started = time.perf_counter()
-                    try:
-                        os.fsync(root_fd)
-                    finally:
-                        self._record_stage("directory_fsync", directory_fsync_started)
+                # Always re-establish the directory durability barrier. A prior
+                # attempt may have published names and then failed this fsync;
+                # a retry sees those names as existing and must not acknowledge
+                # them without syncing the directory again.
+                directory_fsync_started = time.perf_counter()
+                try:
+                    os.fsync(root_fd)
+                finally:
+                    self._record_stage("directory_fsync", directory_fsync_started)
 
                 for digest, payload in unique.items():
                     final_verify_started = time.perf_counter()
