@@ -19,6 +19,7 @@ class BatterySerialWorker(QObject):
     command_result = pyqtSignal(str, int, bool, str)
     disconnect_result = pyqtSignal(bool, str)
     worker_error = pyqtSignal(str)
+    metrics_updated = pyqtSignal(object)
 
     def __init__(
         self,
