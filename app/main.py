@@ -94,6 +94,9 @@ class MainWindow(BaseMainWindow):
         self.battery_serial_bridge.worker_error.connect(
             self._battery_worker_error
         )
+        self.battery_serial_bridge.metrics_updated.connect(
+            self._battery_worker_metrics_updated
+        )
         self.battery_serial_bridge.thread_finished.connect(
             self._battery_worker_thread_finished
         )
