@@ -6,11 +6,13 @@ registered as benchmark results.
 """
 import logging
 import sqlite3
+import time
 import uuid
 from datetime import datetime
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox, QLabel, QPushButton, QComboBox, QTabWidget, QScrollArea, QMessageBox
 from battery_system.serial import BatterySerial
+from battery_system.telemetry_timing import TelemetryTimingMetrics
 from raw_log_library import RawLog, RawLogLibrary
 from ui.battery_database_ui import BatteryDatabaseDialog
 from database.path_resolver import connect_database, resolve_database_path
@@ -38,6 +40,8 @@ class BatteryTab(QWidget):
         self._connected = False
         self._batch_processing_failed = False
         self._transport_interruption_handled = False
+        self._worker_batch_received_ns = None
+        self._live_data_timing = TelemetryTimingMetrics()
         self._pending_start_targets = None
         self._pending_stop_targets = None
         self._pending_stop_previous_status = None
@@ -554,12 +558,25 @@ class BatteryTab(QWidget):
             return
         self._process_received_lines(self.transport.read_lines())
 
+    def note_worker_batch_read_at(self, received_at_ns):
+        """Receive-side monotonic timestamp paired with the next queued batch."""
+        self._worker_batch_received_ns = int(received_at_ns)
+
+    def live_data_timing_snapshot(self):
+        return self._live_data_timing.snapshot()
+
     def handle_worker_lines(self, lines):
+        received_at_ns = self._worker_batch_received_ns
+        self._worker_batch_received_ns = None
         try:
             # Preserve the complete received batch before STATUS processing can
             # finalize an anonymous RawLog capture.
             self._capture_worker_batch_raw(lines)
-            self._process_received_lines(lines, capture_raw=False)
+            self._process_received_lines(
+                lines,
+                capture_raw=False,
+                received_monotonic_ns=received_at_ns,
+            )
         except Exception as exc:
             logger.exception("Battery GUI failed to process worker serial batch")
             self._batch_processing_failed = True
@@ -622,7 +639,7 @@ class BatteryTab(QWidget):
                 ):
                     self._raw_capture[ch].append(raw_line)
 
-    def _process_received_lines(self, lines, capture_raw=True):
+    def _process_received_lines(self, lines, capture_raw=True, received_monotonic_ns=None):
         for line in lines:
             raw_line = line
             text = line.strip()
@@ -671,6 +688,15 @@ class BatteryTab(QWidget):
                 self._status(ch, sample.state)
             else:
                 self.result_labels[prefix].setText(f"{prefix} Result: {len(self.samples[ch])} samples / latest {sample.voltage:.3f} V, {sample.current:.3f} A")
+            if received_monotonic_ns is not None:
+                # QLabel state has been updated for this valid DATA frame.
+                # This measures receive-to-GUI-display-update, not the later
+                # physical screen paint or the G2 persistence completion.
+                self._live_data_timing.record(
+                    ch,
+                    received_monotonic_ns,
+                    time.monotonic_ns(),
+                )
 
     def handle_worker_command_result(self, action, channel, success, message):
         action = str(action).strip().upper()
