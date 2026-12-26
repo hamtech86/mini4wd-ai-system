@@ -834,15 +834,19 @@ class BatteryTab(QWidget):
 
     def register_results(self):
         if not self.database_available or not self.db_path:
-            QMessageBox.information(self, "Database Unavailable", "Database registration is unavailable. The original local RawLog is retained instead.")
+            QMessageBox.information(self, "Database Unavailable", "The original local RawLog is retained; database registration is unavailable.")
             return
         completed = []
         for ch in (1, 2):
             if not self.completed[ch]:
                 continue
             iid = self.measurement_instance_id[ch]
-            if not self._is_anonymous_measurement(ch) and self.samples[ch] and iid is not None:
-                completed.append((ch, iid, self._stats(self.samples[ch])))
+            samples = self.samples[ch]
+            if not self._is_anonymous_measurement(ch) and samples and iid is not None:
+                if any(s.voltage == 0.0 or s.current == 0.0 for s in samples):
+                    QMessageBox.warning(self, "Battery Result", f"CH{ch}: selected-channel zero is UNKNOWN; registration rejected.")
+                    return
+                completed.append((ch, iid, self._stats(samples)))
         if not completed:
             QMessageBox.warning(self, "Battery Result", "正常終了(COMPLETE)した測定がありません。")
             return
@@ -850,28 +854,36 @@ class BatteryTab(QWidget):
             return
         try:
             with self._db() as db:
-                # Explicit migration only after operator confirmation; never at startup.
+                # This legacy FK correction is explicit at operator registration, never startup.
                 ensure_battery_session_schema(db)
+                session_columns = self._table_columns(db, "measurement_session")
+                measurement_columns = self._table_columns(db, "measurement")
+                if "scope_key" not in session_columns or "scope_key" not in measurement_columns:
+                    QMessageBox.warning(self, "Battery Result",
+                        "Scope Key schema migration is required. DB registration is blocked until both Session and Measurement can persist CH identity.")
+                    return
                 for ch, iid, stats in completed:
                     n, av, ai, ap, mi, mp, dur, cap, energy = stats
                     sid = int(uuid.uuid4().int % 2147483647)
                     start = self.session_started[ch] or datetime.now().isoformat(timespec="seconds")
                     end = datetime.now().isoformat(timespec="seconds")
+                    scope_key = f"BATTERY:CH{ch}"
                     self._insert_available(db, "measurement_session", {
-                        "session_id": sid, "instance_id": None,
-                        "battery_instance_id": iid, "device_type": "EVALUATION",
+                        "session_id": sid, "instance_id": None, "battery_instance_id": iid,
+                        "scope_key": scope_key, "device_type": "EVALUATION",
                         "device_model": "BATTERY_5A", "firmware_version": "UNKNOWN",
                         "start_datetime": start, "end_datetime": end, "operator": "USER",
-                        "result": "COMPLETE", "notes": f"Integrated Battery UI CH{ch}; manual result registration"
+                        "result": "COMPLETE", "notes": "Integrated Battery UI; manual result registration"
                     })
-                    for s in self.samples[ch]:
+                    for sample in self.samples[ch]:
                         self._insert_available(db, "measurement", {
                             "session_id": sid, "record_type": "BATTERY_5A", "device_model": "BATTERY_5A",
-                            "instance_id": iid, "elapsed_time": s.elapsed_sec, "voltage1": s.voltage,
-                            "current1": s.current, "pwm": s.pwm, "state": "COMPLETE", "power": s.voltage * s.current
+                            "instance_id": iid, "scope_key": scope_key, "elapsed_time": sample.elapsed_sec,
+                            f"voltage{ch}": sample.voltage, f"current{ch}": sample.current,
+                            "pwm": sample.pwm, "state": sample.state, "power": sample.voltage * sample.current
                         })
                     self._insert_available(db, "battery_benchmark_result", {
-                        "session_id": sid, "instance_id": iid, "analysis_version": "battery-benchmark-v1",
+                        "session_id": sid, "instance_id": iid, "analysis_version": "battery-benchmark-v2",
                         "measurement_count": n, "avg_voltage": av, "avg_current": ai, "avg_power": ap,
                         "max_current": mi, "max_power": mp, "discharge_time_s": dur,
                         "capacity_mah": cap, "energy_wh": energy
@@ -884,8 +896,8 @@ class BatteryTab(QWidget):
                 self.measurement_anonymous[ch] = False
                 self.result_labels[f"CH{ch}"].setText(f"CH{ch} Result: REGISTERED")
             self._update_register_button()
-        except sqlite3.Error as exc:
-            QMessageBox.critical(self, "Battery Result", f"登録できません。\n{exc}")
+        except (sqlite3.Error, ValueError) as exc:
+            QMessageBox.critical(self, "Battery Result", f"登録できません。\\n{exc}")
 
     def open_database(self):
         if not self.database_available or not self.db_path:
