@@ -155,7 +155,7 @@ def test_batch_bytes_preserve_individual_events_and_order(tmp_path):
     writer = TransportObservationWriter(store)
     receipts = writer.record_bytes_batch((b"ch1", b"ch2", b"ch1-next", b""))
     assert [receipt.ordinal for receipt in receipts] == [1, 2, 3, 4]
-    assert [receipt.byte_length for receipt in receipts] == [3, 3, 7, 0]
+    assert [receipt.byte_length for receipt in receipts] == [3, 3, 8, 0]
     writer.close()
 
     snapshot = read_transport_stream(store, writer.stream_id)
@@ -184,7 +184,7 @@ def test_batch_retry_reuses_same_observation_ids_and_ordinals(tmp_path, monkeypa
     with pytest.raises(PendingObservationError) as caught:
         writer.record_bytes_batch((b"one", b"two"))
     pending_writer = caught.value.writer
-    pending_events = tuple(event for event, _ in pending_writer._pending_batch)
+    pending_events = pending_writer._pending_batch[0]
 
     monkeypatch.setattr(store, "put_bytes_many", real_put_many)
     retried = pending_writer.retry_pending()
