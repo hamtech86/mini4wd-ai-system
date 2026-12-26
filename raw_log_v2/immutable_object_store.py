@@ -11,6 +11,8 @@ import os
 import re
 import secrets
 import stat
+import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,6 +91,24 @@ class ImmutableObjectStore:
         finally:
             os.close(fd)
         self._root = root_path
+        self._metrics_lock = threading.Lock()
+        self._stage_metrics = {}
+
+    def _record_stage(self, name: str, started: float) -> None:
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        with self._metrics_lock:
+            values = self._stage_metrics.setdefault(name, [0, 0.0, 0.0])
+            values[0] += 1
+            values[1] += elapsed_ms
+            values[2] = max(values[2], elapsed_ms)
+
+    def storage_stage_metrics(self) -> tuple[tuple[str, int, float, float], ...]:
+        """Return immutable per-stage call/total/max timings for diagnostics."""
+        with self._metrics_lock:
+            return tuple(
+                (name, values[0], values[1], values[2])
+                for name, values in sorted(self._stage_metrics.items())
+            )
 
     @property
     def root(self) -> Path:
@@ -214,18 +234,25 @@ class ImmutableObjectStore:
             return ()
 
         unique = {}
+        stage_started = time.perf_counter()
         for payload in values:
             unique.setdefault(self.digest(payload), payload)
+        self._record_stage("payload_hash", stage_started)
 
         staged = {}
         created = {}
+        root_started = time.perf_counter()
         with self._verified_root_fd() as root_fd:
+            self._record_stage("root_open_verify", root_started)
             try:
                 for digest, payload in unique.items():
+                    lookup_started = time.perf_counter()
                     try:
                         existing = self._read_verified_at(root_fd, digest)
                     except FileNotFoundError:
                         existing = None
+                    finally:
+                        self._record_stage("existing_object_read_hash", lookup_started)
                     if existing is not None:
                         if existing != payload:
                             raise ObjectConflictError(
@@ -242,43 +269,69 @@ class ImmutableObjectStore:
                         raise PublicationError(f"staging file creation failed: {exc}") from exc
                     staged[digest] = temporary_name
                     try:
-                        view = memoryview(payload)
-                        while view:
-                            written = os.write(fd, view)
-                            if written <= 0:
-                                raise PublicationError("staging write made no progress")
-                            view = view[written:]
-                        os.fsync(fd)
+                        write_started = time.perf_counter()
+                        try:
+                            view = memoryview(payload)
+                            while view:
+                                written = os.write(fd, view)
+                                if written <= 0:
+                                    raise PublicationError("staging write made no progress")
+                                view = view[written:]
+                        finally:
+                            self._record_stage("staging_write", write_started)
+
+                        fsync_started = time.perf_counter()
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            self._record_stage("file_fsync", fsync_started)
                     finally:
                         os.close(fd)
 
-                    staged_bytes = self._read_regular_file_at(root_fd, temporary_name)
-                    if staged_bytes != payload or hashlib.sha256(staged_bytes).hexdigest() != digest:
-                        raise ObjectIntegrityError("staging read-back differs from input bytes")
+                    verify_started = time.perf_counter()
+                    try:
+                        staged_bytes = self._read_regular_file_at(root_fd, temporary_name)
+                        staged_hash = hashlib.sha256(staged_bytes).hexdigest()
+                        if staged_bytes != payload or staged_hash != digest:
+                            raise ObjectIntegrityError("staging read-back differs from input bytes")
+                    finally:
+                        self._record_stage("staged_read_hash", verify_started)
                     staged[digest] = temporary_name
 
                 published_any = False
                 for digest, temporary_name in staged.items():
+                    publish_started = time.perf_counter()
                     try:
-                        os.link(temporary_name, digest, src_dir_fd=root_fd,
-                                dst_dir_fd=root_fd, follow_symlinks=False)
-                        created[digest] = True
-                        published_any = True
-                    except FileExistsError:
-                        existing = self._read_verified_at(root_fd, digest)
-                        if existing != unique[digest]:
-                            raise ObjectConflictError(
-                                "concurrent publisher created a conflicting destination"
-                            )
-                        created[digest] = False
+                        try:
+                            os.link(temporary_name, digest, src_dir_fd=root_fd,
+                                    dst_dir_fd=root_fd, follow_symlinks=False)
+                            created[digest] = True
+                            published_any = True
+                        except FileExistsError:
+                            existing = self._read_verified_at(root_fd, digest)
+                            if existing != unique[digest]:
+                                raise ObjectConflictError(
+                                    "concurrent publisher created a conflicting destination"
+                                )
+                            created[digest] = False
+                    finally:
+                        self._record_stage("publish_link", publish_started)
 
                 if published_any:
-                    os.fsync(root_fd)
+                    directory_fsync_started = time.perf_counter()
+                    try:
+                        os.fsync(root_fd)
+                    finally:
+                        self._record_stage("directory_fsync", directory_fsync_started)
 
                 for digest, payload in unique.items():
-                    final_bytes = self._read_verified_at(root_fd, digest)
-                    if final_bytes != payload:
-                        raise ObjectIntegrityError("published read-back differs from input bytes")
+                    final_verify_started = time.perf_counter()
+                    try:
+                        final_bytes = self._read_verified_at(root_fd, digest)
+                        if final_bytes != payload:
+                            raise ObjectIntegrityError("published read-back differs from input bytes")
+                    finally:
+                        self._record_stage("final_read_hash", final_verify_started)
             except ObjectStoreError:
                 raise
             except OSError as exc:
