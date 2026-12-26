@@ -116,11 +116,16 @@ class TransportObservationWriter:
         with self._lock:
             if self._pending_batch is not None:
                 events, records = self._pending_batch
-                objects = []
+                unique_payloads = {}
                 for event, raw in zip(events, records):
-                    envelope = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
-                    objects.extend((raw, envelope))
-                return self._persist_batch(events, records, objects)
+                    unique_payloads.setdefault(event["payload_hash"], raw)
+                batch_envelope = json.dumps(
+                    {"kind": _EVENT_BATCH_KIND, "stream_id": self.stream_id,
+                     "events": list(events)},
+                    sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                ).encode("ascii")
+                objects = list(unique_payloads.values()) + [batch_envelope]
+                return self._persist_batch(list(events), records, objects)
             if self._pending is None:
                 raise TransportObservationError("there is no pending event to retry")
             event, raw_bytes = self._pending
