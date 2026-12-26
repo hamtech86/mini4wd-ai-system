@@ -707,13 +707,31 @@ class MainWindow(BaseMainWindow):
         self._log_event(f"Battery Worker: {message}")
 
     def _battery_worker_metrics_updated(self, metrics):
+        previous = getattr(self, "_last_battery_metrics_snapshot", None)
+        producer_rate = "n/a"
+        persisted_rate = "n/a"
+        byte_rate = "n/a"
+        if previous is not None:
+            interval = metrics.snapshot_monotonic - previous.snapshot_monotonic
+            if interval > 0:
+                producer_rate = (
+                    f"{(metrics.accepted_records - previous.accepted_records) / interval:.1f}/s"
+                )
+                persisted_rate = (
+                    f"{(metrics.persisted_records - previous.persisted_records) / interval:.1f}/s"
+                )
+                byte_rate = (
+                    f"{(metrics.accepted_bytes - previous.accepted_bytes) / interval:.0f}B/s"
+                )
+        self._last_battery_metrics_snapshot = metrics
         histogram = ",".join(
             f"{size}:{count}" for size, count in metrics.batch_size_histogram
         ) or "-"
         self._log_event(
             "Battery G2 metrics: "
-            f"accepted={metrics.accepted_records}/{metrics.accepted_bytes}B "
-            f"persisted={metrics.persisted_records}/{metrics.persisted_bytes}B "
+            f"producer={producer_rate} persisted={persisted_rate} "
+            f"input={byte_rate} "
+            f"totals={metrics.accepted_records}/{metrics.persisted_records} records "
             f"queue={metrics.queue_depth}/{metrics.queue_high_water}/{metrics.capacity} "
             f"batches={metrics.batches}[{histogram}] "
             f"storage_max={metrics.storage_latency_max_ms:.1f}ms "
