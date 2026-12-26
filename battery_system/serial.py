@@ -48,6 +48,14 @@ class BatterySerial:
             or self._serial_close_pending
         )
 
+    def observation_metrics(self):
+        """Return the current G2 writer metrics, or None when no stream is open."""
+        writer = self._observation_writer
+        if writer is None:
+            return None
+        snapshot = getattr(writer, "metrics_snapshot", None)
+        return snapshot() if callable(snapshot) else None
+
     def set_transport_observation_store(self, store):
         """Inject an already-validated G2 store before opening the serial port."""
         if self.connected:
