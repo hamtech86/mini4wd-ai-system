@@ -66,40 +66,47 @@ CREATE INDEX IF NOT EXISTS idx_battery_instance_model ON battery_instance(batter
 CREATE INDEX IF NOT EXISTS idx_benchmark_session ON battery_benchmark_result(session_id);
 CREATE INDEX IF NOT EXISTS idx_benchmark_instance ON battery_benchmark_result(instance_id);
 
--- Derive analysis-critical voltage fields from the raw Measurement log.
--- COALESCE supports both independent CH1/CH2 session layouts: whichever voltage
--- column is populated for the session becomes the source of truth.
+-- Derive voltage fields from the channel explicitly recorded by Session Scope Key.
+-- NULL/unknown Scope Key leaves derived values NULL; it never guesses a channel.
 CREATE TRIGGER IF NOT EXISTS trg_battery_benchmark_derive_measurement_fields
 AFTER INSERT ON battery_benchmark_result
 FOR EACH ROW
 BEGIN
     UPDATE battery_benchmark_result
        SET start_voltage = (
-               SELECT COALESCE(voltage1, voltage2) FROM measurement
-                WHERE session_id = NEW.session_id
-                  AND COALESCE(voltage1, voltage2) IS NOT NULL
-                ORDER BY elapsed_time ASC
-                LIMIT 1
+               SELECT CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1
+                                      WHEN 'BATTERY:CH2' THEN m.voltage2 END
+                 FROM measurement m JOIN measurement_session s ON s.session_id=m.session_id
+                WHERE m.session_id=NEW.session_id
+                  AND CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1
+                                       WHEN 'BATTERY:CH2' THEN m.voltage2 END IS NOT NULL
+                ORDER BY m.elapsed_time ASC, m.id ASC LIMIT 1
            ),
            end_voltage = (
-               SELECT COALESCE(voltage1, voltage2) FROM measurement
-                WHERE session_id = NEW.session_id
-                  AND COALESCE(voltage1, voltage2) IS NOT NULL
-                ORDER BY elapsed_time DESC
-                LIMIT 1
+               SELECT CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1
+                                      WHEN 'BATTERY:CH2' THEN m.voltage2 END
+                 FROM measurement m JOIN measurement_session s ON s.session_id=m.session_id
+                WHERE m.session_id=NEW.session_id
+                  AND CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1
+                                       WHEN 'BATTERY:CH2' THEN m.voltage2 END IS NOT NULL
+                ORDER BY m.elapsed_time DESC, m.id DESC LIMIT 1
            ),
            voltage_drop = (
-               SELECT COALESCE(voltage1, voltage2) FROM measurement
-                WHERE session_id = NEW.session_id
-                  AND COALESCE(voltage1, voltage2) IS NOT NULL
-                ORDER BY elapsed_time ASC
-                LIMIT 1
+               SELECT CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1
+                                      WHEN 'BATTERY:CH2' THEN m.voltage2 END
+                 FROM measurement m JOIN measurement_session s ON s.session_id=m.session_id
+                WHERE m.session_id=NEW.session_id
+                  AND CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1
+                                       WHEN 'BATTERY:CH2' THEN m.voltage2 END IS NOT NULL
+                ORDER BY m.elapsed_time ASC, m.id ASC LIMIT 1
            ) - (
-               SELECT COALESCE(voltage1, voltage2) FROM measurement
-                WHERE session_id = NEW.session_id
-                  AND COALESCE(voltage1, voltage2) IS NOT NULL
-                ORDER BY elapsed_time DESC
-                LIMIT 1
+               SELECT CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1
+                                      WHEN 'BATTERY:CH2' THEN m.voltage2 END
+                 FROM measurement m JOIN measurement_session s ON s.session_id=m.session_id
+                WHERE m.session_id=NEW.session_id
+                  AND CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1
+                                       WHEN 'BATTERY:CH2' THEN m.voltage2 END IS NOT NULL
+                ORDER BY m.elapsed_time DESC, m.id DESC LIMIT 1
            )
      WHERE result_id = NEW.result_id;
 END;
