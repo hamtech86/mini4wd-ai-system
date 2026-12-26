@@ -352,7 +352,7 @@ def test_put_bytes_many_exposes_stage_timing_counters(tmp_path):
         "final_read_hash",
     }
     assert expected_stages <= set(metrics)
-    assert metrics["file_fsync"][0] == 6
+    assert metrics["file_fsync"][0] == 3
     assert metrics["directory_fsync"][0] == 1
-    assert metrics["staging_write"][0] == 6
+    assert metrics["staging_write"][0] == 3
     assert all(total >= 0 and maximum >= 0 for _, total, maximum in metrics.values())
