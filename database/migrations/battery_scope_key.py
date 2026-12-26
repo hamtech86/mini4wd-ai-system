@@ -61,14 +61,15 @@ def migrate(db, dry_run=False):
     if dry_run:
         print("SCOPE_KEY_MIGRATION_DRY_RUN_PASS")
         return
-    db.execute("BEGIN IMMEDIATE")
+    script = ["BEGIN IMMEDIATE;"]
+    if needs_session:
+        script.append("ALTER TABLE measurement_session ADD COLUMN scope_key TEXT;")
+    if needs_measurement:
+        script.append("ALTER TABLE measurement ADD COLUMN scope_key TEXT;")
+    script.append("DROP TRIGGER IF EXISTS trg_battery_benchmark_derive_measurement_fields;")
+    script.append(TRIGGER_SQL)
     try:
-        if needs_session:
-            db.execute("ALTER TABLE measurement_session ADD COLUMN scope_key TEXT")
-        if needs_measurement:
-            db.execute("ALTER TABLE measurement ADD COLUMN scope_key TEXT")
-        db.execute("DROP TRIGGER IF EXISTS trg_battery_benchmark_derive_measurement_fields")
-        db.executescript(TRIGGER_SQL)
+        db.executescript("\\n".join(script))
         after=db.execute("SELECT result_id,session_id,analysis_version,measurement_count,start_voltage,end_voltage,voltage_drop FROM battery_benchmark_result ORDER BY result_id").fetchall()
         if before != after:
             raise RuntimeError("existing Benchmark Result rows changed; rollback")
