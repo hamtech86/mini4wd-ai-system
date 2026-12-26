@@ -17,9 +17,9 @@ FOR EACH ROW
 BEGIN
     UPDATE battery_benchmark_result
        SET start_voltage = (
-               SELECT COALESCE(voltage1, voltage2) FROM measurement
-                WHERE session_id = NEW.session_id
-                  AND COALESCE(voltage1, voltage2) IS NOT NULL
+               SELECT CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END FROM measurement m JOIN measurement_session s ON s.session_id=m.session_id
+                WHERE m.session_id = NEW.session_id
+                  AND CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END IS NOT NULL
                 ORDER BY elapsed_time ASC
                 LIMIT 1
            ),
@@ -67,14 +67,14 @@ def main(db_path=None):
         updated = 0
         for result_id, session_id in rows:
             first = db.execute(
-                """SELECT COALESCE(voltage1, voltage2) FROM measurement
-                   WHERE session_id=? AND COALESCE(voltage1, voltage2) IS NOT NULL
-                   ORDER BY elapsed_time ASC, id ASC LIMIT 1""", (session_id,)
+                """SELECT CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END FROM measurement m JOIN measurement_session s ON s.session_id=m.session_id
+                   WHERE m.session_id=? AND CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END IS NOT NULL
+                   ORDER BY m.elapsed_time ASC, m.id ASC LIMIT 1""", (session_id,)
             ).fetchone()
             last = db.execute(
-                """SELECT COALESCE(voltage1, voltage2) FROM measurement
-                   WHERE session_id=? AND COALESCE(voltage1, voltage2) IS NOT NULL
-                   ORDER BY elapsed_time DESC, id DESC LIMIT 1""", (session_id,)
+                """SELECT CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END FROM measurement m JOIN measurement_session s ON s.session_id=m.session_id
+                   WHERE m.session_id=? AND CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END IS NOT NULL
+                   ORDER BY m.elapsed_time DESC, m.id DESC LIMIT 1""", (session_id,)
             ).fetchone()
             if first is None or last is None:
                 continue
