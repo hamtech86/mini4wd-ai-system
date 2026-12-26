@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 import pytest
 
 from raw_log_v2.immutable_object_store import ImmutableObjectStore
@@ -296,4 +298,39 @@ def test_batch_retry_after_partial_payload_publication_is_idempotent(tmp_path, m
         b"first-payload", b"second-payload"
     ]
     assert len({event["observation_id"] for event in received}) == 2
+    assert snapshot.complete
+
+
+
+def test_batch_retry_reestablishes_directory_fsync_after_failed_barrier(tmp_path, monkeypatch):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    real_fsync = os.fsync
+    directory_fsync_attempts = {"count": 0}
+
+    def fail_first_directory_fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            directory_fsync_attempts["count"] += 1
+            if directory_fsync_attempts["count"] == 1:
+                raise OSError("simulated directory fsync failure after publication")
+        return real_fsync(fd)
+
+    monkeypatch.setattr("raw_log_v2.immutable_object_store.os.fsync", fail_first_directory_fsync)
+    with pytest.raises(PendingObservationError) as caught:
+        writer.record_bytes_batch((b"durability-one", b"durability-two"))
+
+    pending_writer = caught.value.writer
+    assert directory_fsync_attempts["count"] == 1
+    # Keep the one-shot failure injector installed: retry must issue a second
+    # directory fsync even though all content-addressed names now exist.
+    receipts = pending_writer.retry_pending()
+    assert directory_fsync_attempts["count"] == 2
+    assert [receipt.ordinal for receipt in receipts] == [1, 2]
+
+    pending_writer.close()
+    snapshot = read_transport_stream(store, writer.stream_id)
+    received = [event for event in snapshot.events if event["event_type"] == "BYTES_RECEIVED"]
+    assert [store.get_bytes(event["payload_locator"]) for event in received] == [
+        b"durability-one", b"durability-two"
+    ]
     assert snapshot.complete
