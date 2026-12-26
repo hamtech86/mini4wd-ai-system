@@ -91,7 +91,7 @@ def migrate(db, dry_run=False):
     script.append(VALIDATION_TRIGGER_SQL)
     script.append(TRIGGER_SQL)
     try:
-        db.executescript("\\n".join(script))
+        db.executescript("\n".join(script))
         after=db.execute("SELECT result_id,session_id,analysis_version,measurement_count,start_voltage,end_voltage,voltage_drop FROM battery_benchmark_result ORDER BY result_id").fetchall()
         if before != after:
             raise RuntimeError("existing Benchmark Result rows changed; rollback")
