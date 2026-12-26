@@ -94,6 +94,9 @@ class MainWindow(BaseMainWindow):
         self.battery_serial_bridge.worker_error.connect(
             self._battery_worker_error
         )
+        self.battery_serial_bridge.metrics_updated.connect(
+            self._battery_worker_metrics_updated
+        )
         self.battery_serial_bridge.thread_finished.connect(
             self._battery_worker_thread_finished
         )
@@ -702,6 +705,40 @@ class MainWindow(BaseMainWindow):
 
     def _battery_worker_error(self, message):
         self._log_event(f"Battery Worker: {message}")
+
+    def _battery_worker_metrics_updated(self, metrics):
+        previous = getattr(self, "_last_battery_metrics_snapshot", None)
+        producer_rate = "n/a"
+        persisted_rate = "n/a"
+        byte_rate = "n/a"
+        if previous is not None and previous.stream_id == metrics.stream_id:
+            interval = metrics.snapshot_monotonic - previous.snapshot_monotonic
+            if interval > 0:
+                producer_rate = (
+                    f"{(metrics.accepted_records - previous.accepted_records) / interval:.1f}/s"
+                )
+                persisted_rate = (
+                    f"{(metrics.persisted_records - previous.persisted_records) / interval:.1f}/s"
+                )
+                byte_rate = (
+                    f"{(metrics.accepted_bytes - previous.accepted_bytes) / interval:.0f}B/s"
+                )
+        self._last_battery_metrics_snapshot = metrics
+        histogram = ",".join(
+            f"{size}:{count}" for size, count in metrics.batch_size_histogram
+        ) or "-"
+        self._log_event(
+            "Battery G2 metrics: "
+            f"producer={producer_rate} persisted={persisted_rate} "
+            f"input={byte_rate} "
+            f"totals={metrics.accepted_records}/{metrics.persisted_records} records "
+            f"queue={metrics.queue_depth}/{metrics.queue_high_water}/{metrics.capacity} "
+            f"batches={metrics.batches}[{histogram}] "
+            f"storage_max={metrics.storage_latency_max_ms:.1f}ms "
+            f"terminal_max={metrics.terminal_latency_max_ms:.1f}ms "
+            f"retries={metrics.retry_count} failures={metrics.failure_count} "
+            f"overflows={metrics.overflow_count}"
+        )
 
     def _selected_motor_spec(self):
         if not self.database_available or not self.db_path:

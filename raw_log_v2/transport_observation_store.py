@@ -47,6 +47,7 @@ class TransportObservationWriter:
         self.stream_id = str(uuid.uuid4())
         self._next_ordinal = 0
         self._pending: tuple[dict, bytes | None] | None = None
+        self._pending_batch: tuple[tuple[dict, ...], tuple[bytes, ...]] | None = None
         self._closed = False
         self._lock = threading.RLock()
         self._append("STREAM_OPENED")
@@ -55,6 +56,36 @@ class TransportObservationWriter:
         if not isinstance(raw_bytes, bytes):
             raise TypeError("raw_bytes must be immutable bytes")
         return self._append("BYTES_RECEIVED", raw_bytes=raw_bytes)
+
+    def record_bytes_batch(self, raw_records: list[bytes]) -> tuple[TransportObservationReceipt, ...]:
+        """Persist several exact serial reads in order using a batched store commit."""
+        records = tuple(raw_records)
+        if not records:
+            return ()
+        if any(not isinstance(raw, bytes) for raw in records):
+            raise TypeError("all raw_records must be immutable bytes")
+        with self._lock:
+            if self._closed:
+                raise TransportObservationError("transport stream is already closed")
+            if self._pending is not None or self._pending_batch is not None:
+                raise PendingObservationError("previous event is unacknowledged; retry_pending() first", self)
+            events = []
+            objects = []
+            for offset, raw in enumerate(records):
+                digest = self._store.digest(raw)
+                event = {
+                    "kind": _EVENT_KIND, "stream_id": self.stream_id,
+                    "observation_id": str(uuid.uuid4()),
+                    "ordinal": self._next_ordinal + offset,
+                    "event_type": "BYTES_RECEIVED",
+                    "payload_hash": digest, "byte_length": len(raw),
+                    "payload_locator": digest,
+                }
+                envelope = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+                events.append(event)
+                objects.extend((raw, envelope))
+            self._pending_batch = (tuple(events), records)
+            return self._persist_batch(events, records, objects)
 
     def record_gap(self, reason: str) -> TransportObservationReceipt:
         return self._append("GAP", reason=reason)
@@ -69,6 +100,13 @@ class TransportObservationWriter:
 
     def retry_pending(self) -> TransportObservationReceipt:
         with self._lock:
+            if self._pending_batch is not None:
+                events, records = self._pending_batch
+                objects = []
+                for event, raw in zip(events, records):
+                    envelope = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+                    objects.extend((raw, envelope))
+                return self._persist_batch(events, records, objects)
             if self._pending is None:
                 raise TransportObservationError("there is no pending event to retry")
             event, raw_bytes = self._pending
@@ -82,7 +120,7 @@ class TransportObservationWriter:
         with self._lock:
             if self._closed:
                 raise TransportObservationError("transport stream is already closed")
-            if self._pending is not None:
+            if self._pending is not None or self._pending_batch is not None:
                 raise PendingObservationError("previous event is unacknowledged; retry_pending() first", self)
             if event_type in ("GAP", "INTERRUPTED") and (not isinstance(reason, str) or not reason.strip()):
                 raise ValueError("gap/interruption reason is required")
@@ -100,6 +138,32 @@ class TransportObservationWriter:
                 event["reason"] = reason
             self._pending = (event, raw_bytes)
             return self._persist(event, raw_bytes)
+
+    def _persist_batch(self, events: list[dict], records: tuple[bytes, ...],
+                       objects: list[bytes]) -> tuple[TransportObservationReceipt, ...]:
+        try:
+            stored = self._store.put_bytes_many(objects)
+            receipts = []
+            for index, event in enumerate(events):
+                payload_receipt = stored[index * 2]
+                event_receipt = stored[index * 2 + 1]
+                if (payload_receipt.content_hash != event["payload_hash"]
+                        or payload_receipt.byte_length != event["byte_length"]):
+                    raise TransportObservationError("payload object receipt mismatch")
+                receipts.append(TransportObservationReceipt(
+                    stream_id=event["stream_id"], observation_id=event["observation_id"],
+                    ordinal=event["ordinal"], event_type=event["event_type"],
+                    event_locator=event_receipt.content_hash,
+                    payload_hash=event["payload_hash"], byte_length=event["byte_length"],
+                    payload_locator=event["payload_locator"],
+                ))
+        except Exception as exc:
+            raise PendingObservationError(
+                f"batch beginning at ordinal {events[0]['ordinal']} is unacknowledged; retry the same batch: {exc}", self
+            ) from exc
+        self._pending_batch = None
+        self._next_ordinal += len(events)
+        return tuple(receipts)
 
     def _persist(self, event: dict, raw_bytes: bytes | None) -> TransportObservationReceipt:
         try:
