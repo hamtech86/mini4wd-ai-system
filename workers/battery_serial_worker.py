@@ -50,6 +50,7 @@ class BatterySerialWorker(QObject):
         self._batch_processing_failed = False
         self._disconnecting = False
         self._disconnect_requested = False
+        self._last_metrics_emit = 0.0
 
     @pyqtSlot()
     def initialize(self):
