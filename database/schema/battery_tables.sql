@@ -111,6 +111,25 @@ BEGIN
      WHERE result_id = NEW.result_id;
 END;
 
+-- Reject new Battery Benchmark rows unless Session and every Measurement carry one valid Scope Key.
+CREATE TRIGGER IF NOT EXISTS trg_battery_benchmark_require_scope_key
+BEFORE INSERT ON battery_benchmark_result
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1 FROM measurement_session s
+     WHERE s.session_id=NEW.session_id
+       AND s.scope_key IN ('BATTERY:CH1','BATTERY:CH2')
+       AND EXISTS (SELECT 1 FROM measurement m WHERE m.session_id=NEW.session_id)
+       AND NOT EXISTS (
+           SELECT 1 FROM measurement m
+            WHERE m.session_id=NEW.session_id
+              AND (m.scope_key IS NULL OR m.scope_key != s.scope_key)
+       )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'Battery Scope Key missing, invalid, or inconsistent');
+END;
+
 -- Tamiya Neo Champ preset.
 INSERT OR IGNORE INTO battery_model
     (model_code, name, chemistry, nominal_voltage, capacity_nominal_mah, manufacturer, data_confidence, notes)
