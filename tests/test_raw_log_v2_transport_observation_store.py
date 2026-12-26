@@ -165,6 +165,29 @@ def test_batch_bytes_preserve_individual_events_and_order(tmp_path):
     ]
     assert [event["ordinal"] for event in received] == [1, 2, 3, 4]
     assert len({event["observation_id"] for event in received}) == 4
+    assert len({event["event_locator"] for event in received}) == 1
+    assert snapshot.complete
+
+
+def test_batch_persistence_uses_one_event_envelope_for_all_records(tmp_path):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    before = dict((name, calls) for name, calls, total, maximum in store.storage_stage_metrics())
+    receipts = writer.record_bytes_batch((b"repeat", b"repeat", b"other"))
+    after = dict((name, calls) for name, calls, total, maximum in store.storage_stage_metrics())
+
+    # Two unique payload objects plus one batch envelope: three file fsyncs,
+    # not one payload and one event-envelope fsync per observation.
+    assert after["file_fsync"] - before.get("file_fsync", 0) == 3
+    assert len({receipt.event_locator for receipt in receipts}) == 1
+    assert len({receipt.payload_locator for receipt in receipts}) == 2
+    writer.close()
+    snapshot = read_transport_stream(store, writer.stream_id)
+    received = [event for event in snapshot.events if event["event_type"] == "BYTES_RECEIVED"]
+    assert [store.get_bytes(event["payload_locator"]) for event in received] == [
+        b"repeat", b"repeat", b"other"
+    ]
+    assert len({event["observation_id"] for event in received}) == 3
     assert snapshot.complete
 
 
