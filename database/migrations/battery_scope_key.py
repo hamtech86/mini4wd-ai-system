@@ -87,6 +87,8 @@ def migrate(db, dry_run=False):
     if needs_measurement:
         script.append("ALTER TABLE measurement ADD COLUMN scope_key TEXT;")
     script.append("DROP TRIGGER IF EXISTS trg_battery_benchmark_derive_measurement_fields;")
+    script.append("DROP TRIGGER IF EXISTS trg_battery_benchmark_require_scope_key;")
+    script.append(VALIDATION_TRIGGER_SQL)
     script.append(TRIGGER_SQL)
     try:
         db.executescript("\\n".join(script))
