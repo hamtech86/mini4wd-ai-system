@@ -1,4 +1,5 @@
 import os
+import time
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -915,3 +916,42 @@ def test_connect_exception_preserves_worker_failure_latches():
     finally:
         worker.disconnect_serial()
         worker.shutdown()
+
+
+
+def test_worker_emits_g2_metrics_at_low_rate_even_while_batch_ack_is_pending():
+    worker, fake = make_worker()
+    snapshot = object()
+    fake.observation_metrics = lambda: snapshot
+    worker._connected = True
+    worker._transport = fake
+    worker._batch_pending = True
+    worker._last_metrics_emit = 0.0
+    metrics = QSignalSpy(worker.metrics_updated)
+
+    worker._poll()
+
+    assert len(metrics) == 1
+    assert metrics[0][0] is snapshot
+
+    # A second poll in the same five-second window must not flood the GUI log.
+    worker._poll()
+    assert len(metrics) == 1
+
+
+
+def test_worker_emits_final_metrics_when_transport_interrupts():
+    worker, fake = make_worker()
+    snapshot = object()
+    fake.observation_metrics = lambda: snapshot
+    fake.interrupted = True
+    worker._connected = True
+    worker._transport = fake
+    worker._last_metrics_emit = time.monotonic()
+    metrics = QSignalSpy(worker.metrics_updated)
+
+    worker._poll()
+
+    assert len(metrics) == 1
+    assert metrics[0][0] is snapshot
+    assert worker._interrupted_latched is True
