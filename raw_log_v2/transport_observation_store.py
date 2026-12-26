@@ -8,6 +8,7 @@ from typing import Literal
 from raw_log_v2.immutable_object_store import ImmutableObjectStore, StoredObject
 
 _EVENT_KIND = "mini4wd.transport-observation.v1"
+_EVENT_BATCH_KIND = "mini4wd.transport-observation-batch.v1"
 EventType = Literal["STREAM_OPENED", "BYTES_RECEIVED", "GAP", "INTERRUPTED", "STREAM_CLOSED"]
 
 class TransportObservationError(RuntimeError):
@@ -75,9 +76,10 @@ class TransportObservationWriter:
             if self._pending is not None or self._pending_batch is not None:
                 raise PendingObservationError("previous event is unacknowledged; retry_pending() first", self)
             events = []
-            objects = []
+            unique_payloads = {}
             for offset, raw in enumerate(records):
                 digest = self._store.digest(raw)
+                unique_payloads.setdefault(digest, raw)
                 event = {
                     "kind": _EVENT_KIND, "stream_id": self.stream_id,
                     "observation_id": str(uuid.uuid4()),
@@ -86,9 +88,16 @@ class TransportObservationWriter:
                     "payload_hash": digest, "byte_length": len(raw),
                     "payload_locator": digest,
                 }
-                envelope = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
                 events.append(event)
-                objects.extend((raw, envelope))
+            batch_envelope = json.dumps(
+                {"kind": _EVENT_BATCH_KIND, "stream_id": self.stream_id,
+                 "events": events},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+            ).encode("ascii")
+            # Raw payloads remain independently content-addressed and readable.
+            # The per-observation envelopes are committed together in one
+            # immutable batch object, amortizing one file fsync per batch.
+            objects = list(unique_payloads.values()) + [batch_envelope]
             self._pending_batch = (tuple(events), records)
             return self._persist_batch(events, records, objects)
 
@@ -148,20 +157,26 @@ class TransportObservationWriter:
                        objects: list[bytes]) -> tuple[TransportObservationReceipt, ...]:
         try:
             stored = self._store.put_bytes_many(objects)
-            receipts = []
-            for index, event in enumerate(events):
-                payload_receipt = stored[index * 2]
-                event_receipt = stored[index * 2 + 1]
-                if (payload_receipt.content_hash != event["payload_hash"]
+            payload_count = len(objects) - 1
+            payload_receipts = {
+                receipt.content_hash: receipt for receipt in stored[:payload_count]
+            }
+            batch_receipt = stored[-1]
+            for event in events:
+                payload_receipt = payload_receipts.get(event["payload_hash"])
+                if (payload_receipt is None
                         or payload_receipt.byte_length != event["byte_length"]):
                     raise TransportObservationError("payload object receipt mismatch")
-                receipts.append(TransportObservationReceipt(
+            receipts = [
+                TransportObservationReceipt(
                     stream_id=event["stream_id"], observation_id=event["observation_id"],
                     ordinal=event["ordinal"], event_type=event["event_type"],
-                    event_locator=event_receipt.content_hash,
+                    event_locator=batch_receipt.content_hash,
                     payload_hash=event["payload_hash"], byte_length=event["byte_length"],
                     payload_locator=event["payload_locator"],
-                ))
+                )
+                for event in events
+            ]
         except Exception as exc:
             raise PendingObservationError(
                 f"batch beginning at ordinal {events[0]['ordinal']} is unacknowledged; retry the same batch: {exc}", self
@@ -204,10 +219,27 @@ def read_transport_stream(store: ImmutableObjectStore, stream_id: str) -> Transp
     events=[]
     for object_hash in store.iter_content_hashes():
         try:
-            event=json.loads(store.get_bytes(object_hash).decode("ascii"))
+            stored_value = json.loads(store.get_bytes(object_hash).decode("ascii"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             continue
-        if isinstance(event, dict) and event.get("kind")==_EVENT_KIND and event.get("stream_id")==stream_id:
+        if not isinstance(stored_value, dict):
+            continue
+        candidates = []
+        if (stored_value.get("kind") == _EVENT_KIND
+                and stored_value.get("stream_id") == stream_id):
+            candidates = [stored_value]
+        elif (stored_value.get("kind") == _EVENT_BATCH_KIND
+                and stored_value.get("stream_id") == stream_id):
+            batch_events = stored_value.get("events")
+            if not isinstance(batch_events, list):
+                raise TransportObservationError("invalid observation batch envelope")
+            candidates = batch_events
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                raise TransportObservationError("invalid event in observation batch")
+            event = dict(candidate)
+            if event.get("kind") != _EVENT_KIND or event.get("stream_id") != stream_id:
+                raise TransportObservationError("batch event identity mismatch")
             ordinal = event.get("ordinal")
             if not isinstance(ordinal, int) or isinstance(ordinal, bool) or ordinal < 0:
                 raise TransportObservationError("invalid event ordinal in persisted stream")
@@ -218,8 +250,7 @@ def read_transport_stream(store: ImmutableObjectStore, stream_id: str) -> Transp
                 payload = store.get_bytes(payload_hash)
                 if len(payload) != event.get("byte_length"):
                     raise TransportObservationError("received event payload length mismatch")
-            event=dict(event)
-            event["event_locator"]=object_hash
+            event["event_locator"] = object_hash
             events.append(event)
     events.sort(key=lambda item:item["ordinal"])
     ordinals=[item["ordinal"] for item in events]
