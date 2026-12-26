@@ -59,6 +59,7 @@ class BatterySerialBridge(QObject):
         self.worker.command_result.connect(self.command_result)
         self.worker.disconnect_result.connect(self.disconnect_result)
         self.worker.worker_error.connect(self.worker_error)
+        self.worker.metrics_updated.connect(self.metrics_updated)
 
         self.worker.state_changed.connect(self._worker_state)
         self.thread.finished.connect(self.worker.deleteLater)
