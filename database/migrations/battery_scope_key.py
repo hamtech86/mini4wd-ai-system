@@ -12,6 +12,26 @@ CHANNEL_SQL = """CASE s.scope_key
     WHEN 'BATTERY:CH2' THEN m.voltage2
 END"""
 
+VALIDATION_TRIGGER_SQL = """
+CREATE TRIGGER trg_battery_benchmark_require_scope_key
+BEFORE INSERT ON battery_benchmark_result
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1 FROM measurement_session s
+     WHERE s.session_id=NEW.session_id
+       AND s.scope_key IN ('BATTERY:CH1','BATTERY:CH2')
+       AND EXISTS (SELECT 1 FROM measurement m WHERE m.session_id=NEW.session_id)
+       AND NOT EXISTS (
+           SELECT 1 FROM measurement m
+            WHERE m.session_id=NEW.session_id
+              AND (m.scope_key IS NULL OR m.scope_key != s.scope_key)
+       )
+)
+BEGIN
+    SELECT RAISE(ABORT, 'Battery Scope Key missing, invalid, or inconsistent');
+END;
+"""
+
 TRIGGER_SQL = f"""
 CREATE TRIGGER trg_battery_benchmark_derive_measurement_fields
 AFTER INSERT ON battery_benchmark_result
