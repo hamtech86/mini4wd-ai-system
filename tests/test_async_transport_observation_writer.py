@@ -165,6 +165,7 @@ def test_metrics_snapshot_tracks_producer_queue_batches_and_persistence():
 
     during = writer.metrics_snapshot()
     assert during.capacity == 4
+    assert during.snapshot_monotonic > 0
     assert during.accepted_records == 3
     assert during.accepted_bytes == sum(map(len, records))
     assert during.queue_high_water >= 2
