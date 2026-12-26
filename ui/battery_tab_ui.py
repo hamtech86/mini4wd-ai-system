@@ -6,11 +6,13 @@ registered as benchmark results.
 """
 import logging
 import sqlite3
+import time
 import uuid
 from datetime import datetime
 from PyQt5.QtCore import QTimer, Qt
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox, QLabel, QPushButton, QComboBox, QTabWidget, QScrollArea, QMessageBox
 from battery_system.serial import BatterySerial
+from battery_system.telemetry_timing import TelemetryTimingMetrics
 from raw_log_library import RawLog, RawLogLibrary
 from ui.battery_database_ui import BatteryDatabaseDialog
 from database.path_resolver import connect_database, resolve_database_path
@@ -38,6 +40,8 @@ class BatteryTab(QWidget):
         self._connected = False
         self._batch_processing_failed = False
         self._transport_interruption_handled = False
+        self._worker_batch_received_ns = None
+        self._live_data_timing = TelemetryTimingMetrics()
         self._pending_start_targets = None
         self._pending_stop_targets = None
         self._pending_stop_previous_status = None
@@ -270,6 +274,9 @@ class BatteryTab(QWidget):
             # This is called from the Worker connected_changed(True) signal,
             # emitted only after the transport connect succeeds.
             self._batch_processing_failed = False
+            # A new serial session gets an independent timing window.
+            self._worker_batch_received_ns = None
+            self._live_data_timing.reset()
             # A new serial session must be able to report its own interruption.
             self._transport_interruption_handled = False
         self._set_controls_enabled(self._connected)
@@ -554,12 +561,25 @@ class BatteryTab(QWidget):
             return
         self._process_received_lines(self.transport.read_lines())
 
+    def note_worker_batch_read_at(self, received_at_ns):
+        """Receive-side monotonic timestamp paired with the next queued batch."""
+        self._worker_batch_received_ns = int(received_at_ns)
+
+    def live_data_timing_snapshot(self):
+        return self._live_data_timing.snapshot()
+
     def handle_worker_lines(self, lines):
+        received_at_ns = self._worker_batch_received_ns
+        self._worker_batch_received_ns = None
         try:
             # Preserve the complete received batch before STATUS processing can
             # finalize an anonymous RawLog capture.
             self._capture_worker_batch_raw(lines)
-            self._process_received_lines(lines, capture_raw=False)
+            self._process_received_lines(
+                lines,
+                capture_raw=False,
+                received_monotonic_ns=received_at_ns,
+            )
         except Exception as exc:
             logger.exception("Battery GUI failed to process worker serial batch")
             self._batch_processing_failed = True
@@ -622,7 +642,7 @@ class BatteryTab(QWidget):
                 ):
                     self._raw_capture[ch].append(raw_line)
 
-    def _process_received_lines(self, lines, capture_raw=True):
+    def _process_received_lines(self, lines, capture_raw=True, received_monotonic_ns=None):
         for line in lines:
             raw_line = line
             text = line.strip()
@@ -671,6 +691,15 @@ class BatteryTab(QWidget):
                 self._status(ch, sample.state)
             else:
                 self.result_labels[prefix].setText(f"{prefix} Result: {len(self.samples[ch])} samples / latest {sample.voltage:.3f} V, {sample.current:.3f} A")
+            if received_monotonic_ns is not None:
+                # QLabel state has been updated for this valid DATA frame.
+                # This measures receive-to-GUI-display-update, not the later
+                # physical screen paint or the G2 persistence completion.
+                self._live_data_timing.record(
+                    ch,
+                    received_monotonic_ns,
+                    time.monotonic_ns(),
+                )
 
     def handle_worker_command_result(self, action, channel, success, message):
         action = str(action).strip().upper()
@@ -805,15 +834,19 @@ class BatteryTab(QWidget):
 
     def register_results(self):
         if not self.database_available or not self.db_path:
-            QMessageBox.information(self, "Database Unavailable", "Database registration is unavailable. The original local RawLog is retained instead.")
+            QMessageBox.information(self, "Database Unavailable", "The original local RawLog is retained; database registration is unavailable.")
             return
         completed = []
         for ch in (1, 2):
             if not self.completed[ch]:
                 continue
             iid = self.measurement_instance_id[ch]
-            if not self._is_anonymous_measurement(ch) and self.samples[ch] and iid is not None:
-                completed.append((ch, iid, self._stats(self.samples[ch])))
+            samples = self.samples[ch]
+            if not self._is_anonymous_measurement(ch) and samples and iid is not None:
+                if any(s.voltage == 0.0 or s.current == 0.0 for s in samples):
+                    QMessageBox.warning(self, "Battery Result", f"CH{ch}: selected-channel zero is UNKNOWN; registration rejected.")
+                    return
+                completed.append((ch, iid, self._stats(samples)))
         if not completed:
             QMessageBox.warning(self, "Battery Result", "正常終了(COMPLETE)した測定がありません。")
             return
@@ -821,28 +854,36 @@ class BatteryTab(QWidget):
             return
         try:
             with self._db() as db:
-                # Explicit migration only after operator confirmation; never at startup.
+                # This legacy FK correction is explicit at operator registration, never startup.
                 ensure_battery_session_schema(db)
+                session_columns = self._table_columns(db, "measurement_session")
+                measurement_columns = self._table_columns(db, "measurement")
+                if "scope_key" not in session_columns or "scope_key" not in measurement_columns:
+                    QMessageBox.warning(self, "Battery Result",
+                        "Scope Key schema migration is required. DB registration is blocked until both Session and Measurement can persist CH identity.")
+                    return
                 for ch, iid, stats in completed:
                     n, av, ai, ap, mi, mp, dur, cap, energy = stats
                     sid = int(uuid.uuid4().int % 2147483647)
                     start = self.session_started[ch] or datetime.now().isoformat(timespec="seconds")
                     end = datetime.now().isoformat(timespec="seconds")
+                    scope_key = f"BATTERY:CH{ch}"
                     self._insert_available(db, "measurement_session", {
-                        "session_id": sid, "instance_id": None,
-                        "battery_instance_id": iid, "device_type": "EVALUATION",
+                        "session_id": sid, "instance_id": None, "battery_instance_id": iid,
+                        "scope_key": scope_key, "device_type": "EVALUATION",
                         "device_model": "BATTERY_5A", "firmware_version": "UNKNOWN",
                         "start_datetime": start, "end_datetime": end, "operator": "USER",
-                        "result": "COMPLETE", "notes": f"Integrated Battery UI CH{ch}; manual result registration"
+                        "result": "COMPLETE", "notes": "Integrated Battery UI; manual result registration"
                     })
-                    for s in self.samples[ch]:
+                    for sample in self.samples[ch]:
                         self._insert_available(db, "measurement", {
                             "session_id": sid, "record_type": "BATTERY_5A", "device_model": "BATTERY_5A",
-                            "instance_id": iid, "elapsed_time": s.elapsed_sec, "voltage1": s.voltage,
-                            "current1": s.current, "pwm": s.pwm, "state": "COMPLETE", "power": s.voltage * s.current
+                            "instance_id": iid, "scope_key": scope_key, "elapsed_time": sample.elapsed_sec,
+                            f"voltage{ch}": sample.voltage, f"current{ch}": sample.current,
+                            "pwm": sample.pwm, "state": sample.state, "power": sample.voltage * sample.current
                         })
                     self._insert_available(db, "battery_benchmark_result", {
-                        "session_id": sid, "instance_id": iid, "analysis_version": "battery-benchmark-v1",
+                        "session_id": sid, "instance_id": iid, "analysis_version": "battery-benchmark-v2",
                         "measurement_count": n, "avg_voltage": av, "avg_current": ai, "avg_power": ap,
                         "max_current": mi, "max_power": mp, "discharge_time_s": dur,
                         "capacity_mah": cap, "energy_wh": energy
@@ -855,8 +896,8 @@ class BatteryTab(QWidget):
                 self.measurement_anonymous[ch] = False
                 self.result_labels[f"CH{ch}"].setText(f"CH{ch} Result: REGISTERED")
             self._update_register_button()
-        except sqlite3.Error as exc:
-            QMessageBox.critical(self, "Battery Result", f"登録できません。\n{exc}")
+        except (sqlite3.Error, ValueError) as exc:
+            QMessageBox.critical(self, "Battery Result", f"登録できません。\\n{exc}")
 
     def open_database(self):
         if not self.database_available or not self.db_path:

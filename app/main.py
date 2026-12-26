@@ -94,9 +94,19 @@ class MainWindow(BaseMainWindow):
         self.battery_serial_bridge.worker_error.connect(
             self._battery_worker_error
         )
+        self.battery_serial_bridge.metrics_updated.connect(
+            self._battery_worker_metrics_updated
+        )
         self.battery_serial_bridge.thread_finished.connect(
             self._battery_worker_thread_finished
         )
+        batch_read_at_handler = getattr(
+            self.battery_tab, "note_worker_batch_read_at", None
+        )
+        if callable(batch_read_at_handler):
+            self.battery_serial_bridge.batch_read_at.connect(
+                batch_read_at_handler
+            )
         battery_lines_handler = getattr(
             self.battery_tab, "handle_worker_lines", None
         )
@@ -702,6 +712,74 @@ class MainWindow(BaseMainWindow):
 
     def _battery_worker_error(self, message):
         self._log_event(f"Battery Worker: {message}")
+
+    def _battery_worker_metrics_updated(self, metrics):
+        previous = getattr(self, "_last_battery_metrics_snapshot", None)
+        producer_rate = "n/a"
+        persisted_rate = "n/a"
+        byte_rate = "n/a"
+        if previous is not None and previous.stream_id == metrics.stream_id:
+            interval = metrics.snapshot_monotonic - previous.snapshot_monotonic
+            if interval > 0:
+                producer_rate = (
+                    f"{(metrics.accepted_records - previous.accepted_records) / interval:.1f}/s"
+                )
+                persisted_rate = (
+                    f"{(metrics.persisted_records - previous.persisted_records) / interval:.1f}/s"
+                )
+                byte_rate = (
+                    f"{(metrics.accepted_bytes - previous.accepted_bytes) / interval:.0f}B/s"
+                )
+        self._last_battery_metrics_snapshot = metrics
+        histogram = ",".join(
+            f"{size}:{count}" for size, count in metrics.batch_size_histogram
+        ) or "-"
+        stage_metrics = getattr(metrics, "storage_stage_metrics", ())
+        stage_summary = ",".join(
+            f"{name}:{calls}/{total_ms:.0f}/{max_ms:.1f}ms"
+            for name, calls, total_ms, max_ms in stage_metrics
+        ) or "-"
+        self._log_event(
+            "Battery G2 metrics: "
+            f"producer={producer_rate} persisted={persisted_rate} "
+            f"input={byte_rate} "
+            f"totals={metrics.accepted_records}/{metrics.persisted_records} records "
+            f"queue={metrics.queue_depth}/{metrics.queue_high_water}/{metrics.capacity} "
+            f"batches={metrics.batches}[{histogram}] "
+            f"storage_max={metrics.storage_latency_max_ms:.1f}ms "
+            f"stages[name:calls/total/max]={stage_summary} "
+            f"terminal_max={metrics.terminal_latency_max_ms:.1f}ms "
+            f"retries={metrics.retry_count} failures={metrics.failure_count} "
+            f"overflows={metrics.overflow_count}"
+        )
+
+        timing_getter = getattr(
+            getattr(self, "battery_tab", None),
+            "live_data_timing_snapshot",
+            None,
+        )
+        if callable(timing_getter):
+            timing = timing_getter()
+            latency = timing["receive_to_display"]
+            channels = timing["inter_update"]
+
+            def format_timing(values):
+                if not values["count"]:
+                    return "n=0"
+                return (
+                    f"n={values['count']} "
+                    f"median={values['median_ms']:.1f}ms "
+                    f"p95={values['p95_ms']:.1f}ms "
+                    f"max={values['max_ms']:.1f}ms "
+                    f">1s={values['over_1s']} >6s={values['over_6s']}"
+                )
+
+            self._log_event(
+                "Battery LiveData timing (receive-to-label-update): "
+                f"{format_timing(latency)}; "
+                f"CH1 inter-update[{format_timing(channels[1])}]; "
+                f"CH2 inter-update[{format_timing(channels[2])}]"
+            )
 
     def _selected_motor_spec(self):
         if not self.database_available or not self.db_path:

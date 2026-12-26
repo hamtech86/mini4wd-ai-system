@@ -47,12 +47,16 @@ host never received.
 ## Storage and deduplication
 
 The existing G2 ImmutableObjectStore is the only storage primitive. Each
-BYTES_RECEIVED event stores (1) exact raw bytes at their SHA-256 content
-locator, where identical content is stored once, and (2) a separate immutable
-event-envelope object containing stream_id, observation_id, ordinal, event
-type, content hash and byte length. Event envelopes differ per receive event,
-so identical bytes share one payload object but remain distinct observations.
-The envelope is read back and verified before success is acknowledged.
+BYTES_RECEIVED event stores exact raw bytes at their SHA-256 content locator,
+where identical content is stored once. Synchronous single-event writes retain
+the original separate immutable event-envelope format. Batched writes publish
+the unique raw payload objects plus one immutable batch-envelope object holding
+the individual event records (stream_id, observation_id, ordinal, event type,
+content hash and byte length). The batch envelope is content-addressed and
+read back/hash-verified before success is acknowledged. Every event retains
+its own ID and ordinal; events in one batch share the batch object's locator.
+The reader supports both the original single-event envelopes and batch
+envelopes.
 
 The event inventory is reconstructed by enumerating canonical object hashes
 in the existing store root and reading immutable envelopes. No database table,
