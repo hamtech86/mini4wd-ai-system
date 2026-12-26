@@ -727,6 +727,11 @@ class MainWindow(BaseMainWindow):
         histogram = ",".join(
             f"{size}:{count}" for size, count in metrics.batch_size_histogram
         ) or "-"
+        stage_metrics = getattr(metrics, "storage_stage_metrics", ())
+        stage_summary = ",".join(
+            f"{name}:{calls}/{total_ms:.0f}/{max_ms:.1f}ms"
+            for name, calls, total_ms, max_ms in stage_metrics
+        ) or "-"
         self._log_event(
             "Battery G2 metrics: "
             f"producer={producer_rate} persisted={persisted_rate} "
@@ -735,6 +740,7 @@ class MainWindow(BaseMainWindow):
             f"queue={metrics.queue_depth}/{metrics.queue_high_water}/{metrics.capacity} "
             f"batches={metrics.batches}[{histogram}] "
             f"storage_max={metrics.storage_latency_max_ms:.1f}ms "
+            f"stages[name:calls/total/max]={stage_summary} "
             f"terminal_max={metrics.terminal_latency_max_ms:.1f}ms "
             f"retries={metrics.retry_count} failures={metrics.failure_count} "
             f"overflows={metrics.overflow_count}"
