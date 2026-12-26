@@ -257,3 +257,43 @@ def test_batch_retry_after_publication_but_before_ack_is_idempotent(tmp_path, mo
     assert [event["ordinal"] for event in received] == [1, 2, 3]
     assert len({event["observation_id"] for event in received}) == 3
     assert snapshot.complete
+
+def test_batch_retry_after_partial_payload_publication_is_idempotent(tmp_path, monkeypatch):
+    store = ImmutableObjectStore(tmp_path)
+    writer = TransportObservationWriter(store)
+    real_put_many = store.put_bytes_many
+    calls = {"count": 0}
+
+    def publish_first_payload_then_fail(payloads):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            # Simulate a crash after one content-addressed payload is durable,
+            # but before the remaining payload and batch envelope are published.
+            real_put_many(payloads[:1])
+            raise OSError("simulated interruption during partial batch publication")
+        return real_put_many(payloads)
+
+    monkeypatch.setattr(store, "put_bytes_many", publish_first_payload_then_fail)
+    with pytest.raises(PendingObservationError) as caught:
+        writer.record_bytes_batch((b"first-payload", b"second-payload"))
+    pending_writer = caught.value.writer
+    pending_events = pending_writer._pending_batch[0]
+    hashes_after_partial_publish = set(store.iter_content_hashes())
+    assert hashlib.sha256(b"first-payload").hexdigest() in hashes_after_partial_publish
+    assert hashlib.sha256(b"second-payload").hexdigest() not in hashes_after_partial_publish
+
+    monkeypatch.setattr(store, "put_bytes_many", real_put_many)
+    receipts = pending_writer.retry_pending()
+    assert [receipt.observation_id for receipt in receipts] == [
+        event["observation_id"] for event in pending_events
+    ]
+    assert [receipt.ordinal for receipt in receipts] == [1, 2]
+
+    pending_writer.close()
+    snapshot = read_transport_stream(store, writer.stream_id)
+    received = [event for event in snapshot.events if event["event_type"] == "BYTES_RECEIVED"]
+    assert [store.get_bytes(event["payload_locator"]) for event in received] == [
+        b"first-payload", b"second-payload"
+    ]
+    assert len({event["observation_id"] for event in received}) == 2
+    assert snapshot.complete
