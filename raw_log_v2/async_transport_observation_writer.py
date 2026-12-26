@@ -133,12 +133,16 @@ class AsyncTransportObservationWriter:
                         break
                     except PendingObservationError as exc:
                         # The underlying writer retains this exact event. Retry it
-                        # before allowing any later queued observation to overtake.
-                        try:
-                            exc.writer.retry_pending()
-                        except Exception:
-                            time.sleep(self._retry_interval)
-                            continue
+                        # until acknowledged, then advance to the next queue item.
+                        # Do not call record_bytes/record_gap again: retry_pending()
+                        # has already persisted the original event and advanced its ordinal.
+                        while True:
+                            try:
+                                exc.writer.retry_pending()
+                                break
+                            except Exception:
+                                time.sleep(self._retry_interval)
+                        break
                     except Exception as exc:
                         self._failure = f"{type(exc).__name__}: {exc}"
                         return
