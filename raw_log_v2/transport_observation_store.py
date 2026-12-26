@@ -52,6 +52,11 @@ class TransportObservationWriter:
         self._lock = threading.RLock()
         self._append("STREAM_OPENED")
 
+    def storage_stage_metrics(self):
+        """Expose immutable object-store timing snapshots for diagnostics."""
+        snapshot = getattr(self._store, "storage_stage_metrics", None)
+        return snapshot() if callable(snapshot) else ()
+
     def record_bytes(self, raw_bytes: bytes) -> TransportObservationReceipt:
         if not isinstance(raw_bytes, bytes):
             raise TypeError("raw_bytes must be immutable bytes")
