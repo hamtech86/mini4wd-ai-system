@@ -164,6 +164,7 @@ def test_metrics_snapshot_tracks_producer_queue_batches_and_persistence():
     writer.record_bytes(records[2])
 
     during = writer.metrics_snapshot()
+    assert during.stream_id == "test-stream"
     assert during.capacity == 4
     assert during.snapshot_monotonic > 0
     assert during.accepted_records == 3
