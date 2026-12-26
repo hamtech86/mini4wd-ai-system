@@ -1,4 +1,5 @@
 import sqlite3
+import pytest
 from database.migrations.battery_scope_key import migrate
 
 def make_db():
@@ -30,7 +31,8 @@ def test_trigger_uses_session_scope_key_when_both_channels_populated():
     db.execute("""INSERT INTO battery_benchmark_result
         (result_id,session_id,analysis_version,measurement_count) VALUES(2,'S','v2',2)""")
     row=db.execute("SELECT start_voltage,end_voltage,voltage_drop FROM battery_benchmark_result WHERE result_id=2").fetchone()
-    assert row==(1.22,1.12,0.1)
+    assert row[:2] == (1.22, 1.12)
+    assert row[2] == pytest.approx(0.1)
     assert db.execute("SELECT * FROM battery_benchmark_result WHERE result_id=1").fetchone()[-3:]==(1.4,1.3,0.1)
 
 def test_invalid_scope_key_rejects_new_benchmark_insert():
@@ -48,6 +50,8 @@ def test_invalid_scope_key_rejects_new_benchmark_insert():
 def test_unknown_scope_key_does_not_guess_or_backfill():
     db=make_db()
     migrate(db)
-    db.execute("""INSERT INTO battery_benchmark_result
-        (result_id,session_id,analysis_version,measurement_count) VALUES(3,'S','v3',2)""")
-    assert db.execute("SELECT start_voltage,end_voltage,voltage_drop FROM battery_benchmark_result WHERE result_id=3").fetchone()==(None,None,None)
+    assert db.execute("SELECT scope_key FROM measurement_session WHERE session_id='S'").fetchone() == (None,)
+    assert db.execute("SELECT scope_key FROM measurement WHERE session_id='S'").fetchall() == [(None,), (None,)]
+    with pytest.raises(sqlite3.IntegrityError, match="Scope Key"):
+        db.execute("""INSERT INTO battery_benchmark_result
+            (result_id,session_id,analysis_version,measurement_count) VALUES(3,'S','v3',2)""")
