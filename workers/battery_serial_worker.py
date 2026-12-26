@@ -333,22 +333,30 @@ class BatterySerialWorker(QObject):
         self.state_changed.emit("INTERRUPTED")
         self.worker_error.emit(str(message))
 
+    def _emit_observation_metrics(self):
+        if not self._connected or self._transport is None:
+            return
+        getter = getattr(self._transport, "observation_metrics", None)
+        if not callable(getter):
+            return
+        try:
+            snapshot = getter()
+            if snapshot is not None:
+                self.metrics_updated.emit(snapshot)
+        except Exception as exc:
+            self.worker_error.emit(
+                f"G2 writer metrics snapshot failed: {type(exc).__name__}: {exc}"
+            )
+        self._last_metrics_emit = time.monotonic()
+
     @pyqtSlot()
     def _poll(self):
-        if self._connected and self._transport is not None:
-            now = time.monotonic()
-            if now - self._last_metrics_emit >= 5.0:
-                getter = getattr(self._transport, "observation_metrics", None)
-                if callable(getter):
-                    try:
-                        snapshot = getter()
-                        if snapshot is not None:
-                            self.metrics_updated.emit(snapshot)
-                    except Exception as exc:
-                        self.worker_error.emit(
-                            f"G2 writer metrics snapshot failed: {type(exc).__name__}: {exc}"
-                        )
-                self._last_metrics_emit = now
+        if (
+            self._connected
+            and self._transport is not None
+            and time.monotonic() - self._last_metrics_emit >= 5.0
+        ):
+            self._emit_observation_metrics()
 
         if (
             self._stopping
@@ -371,6 +379,9 @@ class BatterySerialWorker(QObject):
                 self.lines_received.emit(list(lines))
 
             if getattr(self._transport, "interrupted", False):
+                # Capture the final counters immediately; the periodic timer
+                # is stopped below once interruption is latched.
+                self._emit_observation_metrics()
                 self._interrupted_latched = True
                 if self._timer is not None:
                     self._timer.stop()
@@ -386,6 +397,7 @@ class BatterySerialWorker(QObject):
                     self._emit_interruption(detail)
 
         except Exception as exc:
+            self._emit_observation_metrics()
             self._interrupted_latched = True
             if self._timer is not None:
                 self._timer.stop()
