@@ -19,6 +19,7 @@ class WriterMetrics:
     """Immutable, best-effort performance snapshot; never part of RawLog data."""
 
     capacity: int
+    snapshot_monotonic: float
     queue_depth: int
     queue_high_water: int
     accepted_records: int
@@ -94,6 +95,7 @@ class AsyncTransportObservationWriter:
             )
         return WriterMetrics(
             capacity=self._capacity,
+            snapshot_monotonic=time.monotonic(),
             queue_depth=self._queue.qsize(),
             **values,
         )
