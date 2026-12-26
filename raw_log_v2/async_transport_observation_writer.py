@@ -18,6 +18,7 @@ from raw_log_v2.transport_observation_store import PendingObservationError
 class WriterMetrics:
     """Immutable, best-effort performance snapshot; never part of RawLog data."""
 
+    stream_id: str
     capacity: int
     snapshot_monotonic: float
     queue_depth: int
@@ -94,6 +95,7 @@ class AsyncTransportObservationWriter:
                 sorted(values["batch_size_histogram"].items())
             )
         return WriterMetrics(
+            stream_id=self.stream_id,
             capacity=self._capacity,
             snapshot_monotonic=time.monotonic(),
             queue_depth=self._queue.qsize(),
