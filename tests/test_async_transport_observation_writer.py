@@ -151,3 +151,61 @@ def test_async_writer_coalesces_adjacent_records_and_preserves_order():
     assert len(raw.batches) == 2
     assert len(raw.batches[1]) == 19
     assert raw.closed
+
+
+
+def test_metrics_snapshot_tracks_producer_queue_batches_and_persistence():
+    raw = BatchFakeWriter()
+    writer = AsyncTransportObservationWriter(raw, capacity=4)
+    records = (b"ch1-a", b"ch2-a", b"ch1-b")
+    writer.record_bytes(records[0])
+    assert raw.first_batch_started.wait(timeout=2)
+    writer.record_bytes(records[1])
+    writer.record_bytes(records[2])
+
+    during = writer.metrics_snapshot()
+    assert during.capacity == 4
+    assert during.accepted_records == 3
+    assert during.accepted_bytes == sum(map(len, records))
+    assert during.queue_high_water >= 2
+    assert during.queue_depth == 2
+    assert during.rejected_records == 0
+
+    raw.release_first_batch.set()
+    writer.close(timeout=2)
+    final = writer.metrics_snapshot()
+    assert final.persisted_records == 3
+    assert final.persisted_bytes == sum(map(len, records))
+    assert final.batches == 2
+    assert final.batch_size_histogram == ((1, 1), (2, 1))
+    assert final.storage_latency_total_ms > 0
+    assert final.storage_latency_max_ms > 0
+    assert final.close_latency_ms > 0
+    assert final.queue_depth == 0
+    assert raw.closed
+
+
+def test_metrics_snapshot_counts_overflow_and_terminal_acknowledgements():
+    raw = BatchFakeWriter()
+    writer = AsyncTransportObservationWriter(raw, capacity=1)
+    writer.record_bytes(b"first")
+    assert raw.first_batch_started.wait(timeout=2)
+    writer.record_bytes(b"queued")
+    with pytest.raises(RuntimeError, match="queue overflow"):
+        writer.record_bytes(b"lost")
+
+    overflow = writer.metrics_snapshot()
+    assert overflow.accepted_records == 2
+    assert overflow.rejected_records == 1
+    assert overflow.rejected_bytes == len(b"lost")
+    assert overflow.overflow_count == 1
+    assert overflow.queue_high_water == 1
+
+    raw.release_first_batch.set()
+    writer.close(timeout=3)
+    final = writer.metrics_snapshot()
+    assert final.persisted_records == 2
+    assert final.terminal_enqueued == 2
+    assert final.terminal_acknowledged == 2
+    assert final.queue_depth == 0
+    assert raw.closed
