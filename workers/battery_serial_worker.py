@@ -5,6 +5,8 @@ worker's Qt thread. The GUI receives signals and acknowledges each batch
 before the worker resumes polling.
 """
 
+import time
+
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 
 from battery_system.serial import BatterySerial
