@@ -122,21 +122,32 @@ class BatchFakeWriter(FakeWriter):
     def __init__(self):
         super().__init__()
         self.batches = []
+        self.first_batch_started = threading.Event()
+        self.release_first_batch = threading.Event()
+        self._first = True
 
     def record_bytes_batch(self, records):
+        if self._first:
+            self._first = False
+            self.first_batch_started.set()
+            assert self.release_first_batch.wait(timeout=2)
         self.batches.append(tuple(records))
         for record in records:
             self.events.append(("bytes", record))
 
 
-def test_async_writer_uses_batch_api_and_preserves_all_records():
+def test_async_writer_coalesces_adjacent_records_and_preserves_order():
     raw = BatchFakeWriter()
     writer = AsyncTransportObservationWriter(raw, capacity=64)
-    for index in range(20):
+    writer.record_bytes(b"sample-0")
+    assert raw.first_batch_started.wait(timeout=2)
+    for index in range(1, 20):
         writer.record_bytes(f"sample-{index}".encode())
+    raw.release_first_batch.set()
     writer.close(timeout=2)
 
     flattened = [record for batch in raw.batches for record in batch]
     assert flattened == [f"sample-{index}".encode() for index in range(20)]
+    assert len(raw.batches) == 2
+    assert len(raw.batches[1]) == 19
     assert raw.closed
-    assert len(raw.batches) < 20
