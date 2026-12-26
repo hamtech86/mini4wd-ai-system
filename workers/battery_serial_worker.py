@@ -16,6 +16,7 @@ class BatterySerialWorker(QObject):
     state_changed = pyqtSignal(str)
     connected_changed = pyqtSignal(bool)
     lines_received = pyqtSignal(list)
+    batch_read_at = pyqtSignal(int)
     command_result = pyqtSignal(str, int, bool, str)
     disconnect_result = pyqtSignal(bool, str)
     worker_error = pyqtSignal(str)
@@ -374,8 +375,14 @@ class BatterySerialWorker(QObject):
             )
 
             if lines:
+                # Timestamp immediately after the serial read returns. This is
+                # the receive-side origin for receive-to-LiveData timing; G2
+                # persistence is asynchronous and must not be conflated with
+                # GUI processing time.
+                received_at_ns = time.monotonic_ns()
                 # Stop polling until GUI finishes processing this batch.
                 self._batch_pending = True
+                self.batch_read_at.emit(received_at_ns)
                 self.lines_received.emit(list(lines))
 
             if getattr(self._transport, "interrupted", False):
