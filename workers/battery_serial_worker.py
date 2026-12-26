@@ -335,6 +335,21 @@ class BatterySerialWorker(QObject):
 
     @pyqtSlot()
     def _poll(self):
+        if self._connected and self._transport is not None:
+            now = time.monotonic()
+            if now - self._last_metrics_emit >= 5.0:
+                getter = getattr(self._transport, "observation_metrics", None)
+                if callable(getter):
+                    try:
+                        snapshot = getter()
+                        if snapshot is not None:
+                            self.metrics_updated.emit(snapshot)
+                    except Exception as exc:
+                        self.worker_error.emit(
+                            f"G2 writer metrics snapshot failed: {type(exc).__name__}: {exc}"
+                        )
+                self._last_metrics_emit = now
+
         if (
             self._stopping
             or not self._connected
