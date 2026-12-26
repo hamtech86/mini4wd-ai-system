@@ -133,7 +133,7 @@ def test_battery_serial_read_lines_rejects_invalid_limit():
             raise AssertionError(f"invalid max_lines accepted: {value!r}")
 
 
-def test_battery_serial_retries_pending_observation_before_next_read(monkeypatch):
+def test_battery_serial_latches_interruption_after_observation_failure(monkeypatch):
     monkeypatch.setattr(
         battery_serial_module,
         "AsyncTransportObservationWriter",
@@ -173,8 +173,11 @@ def test_battery_serial_retries_pending_observation_before_next_read(monkeypatch
 
     assert transport.read_lines() == []
     assert observed == [b"first\r\n"]
-    assert transport.read_lines() == ["second\r\n"]
-    assert observed == [b"first\r\n", b"second\r\n"]
+    # Retry the pending event, but fail closed instead of resuming reads.
+    assert transport.read_lines() == []
+    assert transport.interrupted
+    assert observed == [b"first\r\n"]
+    assert port.pending == [b"second\r\n"]
     assert transport.disconnect() is True
 
 
