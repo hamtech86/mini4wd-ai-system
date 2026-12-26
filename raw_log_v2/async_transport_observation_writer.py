@@ -172,12 +172,12 @@ class AsyncTransportObservationWriter:
     def record_interruption(self, reason):
         self._enqueue_terminal(("interruption", reason))
 
-    def _enqueue_terminal(self, item):
+    def _enqueue_terminal(self, item, timeout=1.0):
         if self._failure:
             raise RuntimeError(f"G2 background writer failed: {self._failure}")
         started = time.monotonic()
         try:
-            self._queue.put(item, timeout=1.0)
+            self._queue.put(item, timeout=timeout)
         except queue.Full:
             self._observe_enqueue(started, False, terminal=True)
             raise
@@ -202,10 +202,12 @@ class AsyncTransportObservationWriter:
             self.flush(timeout)
             if self._overflowed:
                 self._enqueue_terminal(
-                    ("gap", "async G2 queue overflow: host-read bytes not persisted")
+                    ("gap", "async G2 queue overflow: host-read bytes not persisted"),
+                    timeout=max(0.1, timeout),
                 )
                 self._enqueue_terminal(
-                    ("interruption", "async G2 observation queue overflow")
+                    ("interruption", "async G2 observation queue overflow"),
+                    timeout=max(0.1, timeout),
                 )
                 self.flush(timeout)
             self._queue.put(self._CLOSE, timeout=max(0.1, timeout))
@@ -242,7 +244,6 @@ class AsyncTransportObservationWriter:
             if item is self._CLOSE:
                 try:
                     while True:
-                        started = time.monotonic()
                         try:
                             self._writer.close()
                             return
