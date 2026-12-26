@@ -145,7 +145,7 @@ def test_worker_emits_receive_timestamp_before_gui_batch():
     worker._poll()
 
     assert [event[0] for event in events] == ["timestamp", "lines"]
-    assert events[0][1] > 0
+    assert events[0][1] > 2**31  # monotonic_ns must not be truncated to a C++ int
     assert events[1][1] == [
         "DATA,1,1.30,2.00",
         "STATUS,CH1,OK",
