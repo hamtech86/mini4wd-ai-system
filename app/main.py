@@ -711,7 +711,7 @@ class MainWindow(BaseMainWindow):
         producer_rate = "n/a"
         persisted_rate = "n/a"
         byte_rate = "n/a"
-        if previous is not None:
+        if previous is not None and previous.stream_id == metrics.stream_id:
             interval = metrics.snapshot_monotonic - previous.snapshot_monotonic
             if interval > 0:
                 producer_rate = (
