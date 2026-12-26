@@ -100,6 +100,13 @@ class MainWindow(BaseMainWindow):
         self.battery_serial_bridge.thread_finished.connect(
             self._battery_worker_thread_finished
         )
+        batch_read_at_handler = getattr(
+            self.battery_tab, "note_worker_batch_read_at", None
+        )
+        if callable(batch_read_at_handler):
+            self.battery_serial_bridge.batch_read_at.connect(
+                batch_read_at_handler
+            )
         battery_lines_handler = getattr(
             self.battery_tab, "handle_worker_lines", None
         )
@@ -745,6 +752,34 @@ class MainWindow(BaseMainWindow):
             f"retries={metrics.retry_count} failures={metrics.failure_count} "
             f"overflows={metrics.overflow_count}"
         )
+
+        timing_getter = getattr(
+            getattr(self, "battery_tab", None),
+            "live_data_timing_snapshot",
+            None,
+        )
+        if callable(timing_getter):
+            timing = timing_getter()
+            latency = timing["receive_to_display"]
+            channels = timing["inter_update"]
+
+            def format_timing(values):
+                if not values["count"]:
+                    return "n=0"
+                return (
+                    f"n={values['count']} "
+                    f"median={values['median_ms']:.1f}ms "
+                    f"p95={values['p95_ms']:.1f}ms "
+                    f"max={values['max_ms']:.1f}ms "
+                    f">1s={values['over_1s']} >6s={values['over_6s']}"
+                )
+
+            self._log_event(
+                "Battery LiveData timing (receive-to-label-update): "
+                f"{format_timing(latency)}; "
+                f"CH1 inter-update[{format_timing(channels[1])}]; "
+                f"CH2 inter-update[{format_timing(channels[2])}]"
+            )
 
     def _selected_motor_spec(self):
         if not self.database_available or not self.db_path:

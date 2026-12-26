@@ -131,6 +131,27 @@ def test_worker_reads_bounded_batch_and_waits_for_ack():
     assert len(batches) == 2
 
 
+def test_worker_emits_receive_timestamp_before_gui_batch():
+    worker, fake = make_worker()
+    worker.connect_serial()
+    events = []
+    worker.batch_read_at.connect(
+        lambda timestamp: events.append(("timestamp", timestamp))
+    )
+    worker.lines_received.connect(
+        lambda lines: events.append(("lines", lines))
+    )
+
+    worker._poll()
+
+    assert [event[0] for event in events] == ["timestamp", "lines"]
+    assert events[0][1] > 2**31  # monotonic_ns must not be truncated to a C++ int
+    assert events[1][1] == [
+        "DATA,1,1.30,2.00",
+        "STATUS,CH1,OK",
+    ]
+
+
 def test_worker_start_is_rejected_while_gui_batch_is_pending_but_stop_is_allowed():
     worker, fake = make_worker()
     worker.connect_serial()

@@ -714,6 +714,7 @@ def test_main_window_battery_disconnect_success_completes_shutdown_signal_chain(
         connected_changed = pyqtSignal(bool)
         state_changed = pyqtSignal(str)
         lines_received = pyqtSignal(list)
+        batch_read_at = pyqtSignal(int)
         command_result = pyqtSignal(str, int, bool, str)
         disconnect_result = pyqtSignal(bool, str)
         worker_error = pyqtSignal(str)
