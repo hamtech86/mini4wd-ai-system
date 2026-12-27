@@ -176,7 +176,13 @@ class BatteryTab(QWidget):
         # It is deliberately not a combined registration action.
         self.ch1_register_result_button = self.register_result_buttons[1]
         self.ch2_register_result_button = self.register_result_buttons[2]
-        self.register_result_button = None
+        # Hidden, disabled compatibility sentinel for legacy callers/tests.
+        # It is not laid out and cannot perform registration; only the two
+        # channel-specific buttons above are operator actions.
+        self.register_result_button = QPushButton("REGISTER RESULT TO DATABASE", result)
+        self.register_result_button.setObjectName("battery_register_result")
+        self.register_result_button.setEnabled(False)
+        self.register_result_button.setVisible(False)
         self.retry_raw_log_button = QPushButton("RETRY LOCAL RAWLOG SAVE")
         self.retry_raw_log_button.setObjectName("battery_retry_rawlog")
         self.retry_raw_log_button.setEnabled(False)
