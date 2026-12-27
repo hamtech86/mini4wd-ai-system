@@ -114,6 +114,7 @@ def make_tab(app, path):
         tab.session_started[channel] = f"2026-12-27T10:0{channel}:00"
         tab.samples[channel] = [
             SimpleNamespace(
+                channel=channel,
                 voltage=1.30 - index * 0.01,
                 current=4.2 + index * 0.1,
                 elapsed_sec=float(index),
@@ -263,5 +264,90 @@ def test_failed_registration_does_not_publish_session_id_or_partial_rows(
         assert tab.session_labels["CH1"].text() == "CH1 Session: Not registered"
         assert tab.register_result_buttons[1].isEnabled()
         assert MessageBoxRecorder.criticals
+    finally:
+        tab.close()
+
+
+@pytest.mark.parametrize("channel", [1, 2])
+def test_channel_registration_accepts_firmware_zero_current_samples(app, tmp_path, channel):
+    path = tmp_path / f"battery-zero-current-ch{channel}.sqlite"
+    create_registration_db(path)
+    tab = make_tab(app, path)
+    try:
+        # Firmware deliberately maps absolute current below 0.01 A to 0.0 A.
+        tab.samples[channel][0].current = 0.0
+        tab.register_results(channel)
+
+        sessions, measurements, benchmarks = read_db(path)
+        assert len(sessions) == 1
+        assert len(measurements) == 2
+        selected_current_column = 4 if channel == 1 else 5
+        assert measurements[0][selected_current_column] == 0.0
+        assert len(benchmarks) == 1
+        assert tab.registered_session_ids[channel] == str(sessions[0][0])
+        assert not MessageBoxRecorder.warnings
+    finally:
+        tab.close()
+
+
+def test_channel_registration_excludes_idle_stop_frames_without_mutating_capture(app, tmp_path):
+    path = tmp_path / "battery-idle-stop.sqlite"
+    create_registration_db(path)
+    tab = make_tab(app, path)
+    try:
+        idle_frame = SimpleNamespace(
+            channel=1, voltage=0.0, current=0.0, elapsed_sec=0.0,
+            pwm=0, state="STOP",
+        )
+        tab.samples[1].insert(0, idle_frame)
+        original_samples = list(tab.samples[1])
+
+        tab.register_results(1)
+
+        sessions, measurements, benchmarks = read_db(path)
+        assert len(sessions) == 1
+        assert len(measurements) == 2
+        assert len(benchmarks) == 1
+        assert tab.samples[1] == original_samples
+        assert not MessageBoxRecorder.warnings
+    finally:
+        tab.close()
+
+
+def test_channel_registration_rejects_zero_voltage_with_sample_diagnostic(app, tmp_path):
+    path = tmp_path / "battery-zero-voltage.sqlite"
+    create_registration_db(path)
+    tab = make_tab(app, path)
+    try:
+        tab.samples[1][0].voltage = 0.0
+        tab.register_results(1)
+
+        sessions, measurements, benchmarks = read_db(path)
+        assert sessions == []
+        assert measurements == []
+        assert benchmarks == []
+        assert tab.registered_session_ids[1] is None
+        assert MessageBoxRecorder.warnings
+        assert "sample #1" in MessageBoxRecorder.warnings[-1][2]
+        assert "voltage=0.000V" in MessageBoxRecorder.warnings[-1][2]
+    finally:
+        tab.close()
+
+
+def test_channel_registration_rejects_non_finite_current_without_partial_rows(app, tmp_path):
+    path = tmp_path / "battery-nan-current.sqlite"
+    create_registration_db(path)
+    tab = make_tab(app, path)
+    try:
+        tab.samples[2][0].current = float("nan")
+        tab.register_results(2)
+
+        sessions, measurements, benchmarks = read_db(path)
+        assert sessions == []
+        assert measurements == []
+        assert benchmarks == []
+        assert tab.registered_session_ids[2] is None
+        assert MessageBoxRecorder.warnings
+        assert "non-finite" in MessageBoxRecorder.warnings[-1][2]
     finally:
         tab.close()

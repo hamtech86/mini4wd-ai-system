@@ -5,6 +5,7 @@ operator explicitly registers the result. STOP/ERROR/CANCEL results are never
 registered as benchmark results.
 """
 import logging
+import math
 import sqlite3
 import time
 import uuid
@@ -858,6 +859,71 @@ class BatteryTab(QWidget):
         marks = ",".join("?" for _ in data)
         db.execute(f"INSERT INTO {table}({names}) VALUES({marks})", tuple(data.values()))
 
+    @staticmethod
+    def _validated_registration_samples(channel, samples):
+        """Select only discharge-state samples and validate measured values.
+
+        The firmware emits STOP frames continuously while a channel is idle.
+        Its current sensor also intentionally reports 0.0 A below 0.01 A, so
+        zero current is a valid measurement and must not invalidate a trace.
+        """
+        accepted = []
+        for index, sample in enumerate(samples, start=1):
+            state = str(getattr(sample, "state", "")).strip().upper()
+            if state == "STOP":
+                # Idle/pre-START serial backlog is not part of the discharge.
+                continue
+            if state not in ("RUN", "COMPLETE"):
+                return None, (
+                    f"CH{channel}: sample #{index} has unsupported state "
+                    f"{state or '<empty>'}; only RUN/COMPLETE samples can be registered."
+                )
+            sample_channel = getattr(sample, "channel", channel)
+            if sample_channel != channel:
+                return None, (
+                    f"CH{channel}: sample #{index} belongs to CH{sample_channel}, "
+                    "not the selected channel."
+                )
+            try:
+                voltage = float(sample.voltage)
+                current = float(sample.current)
+                elapsed = float(sample.elapsed_sec)
+            except (TypeError, ValueError, AttributeError):
+                return None, (
+                    f"CH{channel}: sample #{index} has missing or non-numeric "
+                    "voltage/current/elapsed data."
+                )
+            if not all(math.isfinite(value) for value in (voltage, current, elapsed)):
+                return None, (
+                    f"CH{channel}: sample #{index} contains a non-finite value "
+                    f"(voltage={voltage}, current={current}, elapsed={elapsed})."
+                )
+            if voltage <= 0.0:
+                return None, (
+                    f"CH{channel}: sample #{index} (state={state}, "
+                    f"elapsed={elapsed:.3f}s) has invalid voltage={voltage:.3f}V; "
+                    "registration rejected."
+                )
+            if current < 0.0:
+                return None, (
+                    f"CH{channel}: sample #{index} (state={state}, "
+                    f"elapsed={elapsed:.3f}s) has invalid current={current:.3f}A; "
+                    "registration rejected."
+                )
+            if elapsed < 0.0:
+                return None, (
+                    f"CH{channel}: sample #{index} has negative elapsed time "
+                    f"({elapsed:.3f}s); registration rejected."
+                )
+            accepted.append(sample)
+
+        if not accepted:
+            return None, (
+                f"CH{channel}: no RUN/COMPLETE discharge samples remain after "
+                "excluding idle STOP frames; registration rejected."
+            )
+        return accepted, None
+
     def register_results(self, channel=None):
         # A channel is mandatory: there is intentionally no combined CH1+CH2
         # registration path from the Main UI.
@@ -879,18 +945,19 @@ class BatteryTab(QWidget):
         ):
             QMessageBox.warning(self, "Battery Result", f"CH{ch}: COMPLETEかつ未登録の割当済み測定だけ登録できます。")
             return
-        if any(s.voltage == 0.0 or s.current == 0.0 for s in samples):
-            QMessageBox.warning(self, "Battery Result", f"CH{ch}: selected-channel zero is UNKNOWN; registration rejected.")
+        registration_samples, validation_error = self._validated_registration_samples(ch, samples)
+        if validation_error:
+            QMessageBox.warning(self, "Battery Result", validation_error)
             return
         if QMessageBox.question(
             self, f"CH{ch} Battery Result",
-            f"CH{ch}のCOMPLETE結果（{len(samples)} samples）をデータベースへ登録しますか?",
+            f"CH{ch}のCOMPLETE結果（{len(registration_samples)} samples / idle STOP frames excluded）をデータベースへ登録しますか?",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No
         ) != QMessageBox.Yes:
             return
         sid = None
         try:
-            stats = self._stats(samples)
+            stats = self._stats(registration_samples)
             n, av, ai, ap, mi, mp, dur, cap, energy = stats
             with self._db() as db:
                 # Preserve the existing explicit registration-time compatibility check.
@@ -912,7 +979,7 @@ class BatteryTab(QWidget):
                     "start_datetime": start, "end_datetime": end, "operator": "USER",
                     "result": "COMPLETE", "notes": "Integrated Battery UI; per-channel manual result registration"
                 })
-                for sample in samples:
+                for sample in registration_samples:
                     self._insert_available(db, "measurement", {
                         "session_id": sid, "record_type": "BATTERY_5A", "device_model": "BATTERY_5A",
                         "instance_id": iid, "scope_key": scope_key, "elapsed_time": sample.elapsed_sec,
