@@ -69,6 +69,7 @@ class BatteryTab(QWidget):
         self._capture_active = {1: False, 2: False}
         self._capture_terminal_status = {1: None, 2: None}
         self.local_raw_log_ids = {1: None, 2: None}
+        self.registered_session_ids = {1: None, 2: None}
         self._build()
         self._load_models_and_instances()
         self.timer = QTimer(self)
@@ -157,19 +158,30 @@ class BatteryTab(QWidget):
         result = QGroupBox("RESULT / MANUAL REGISTRATION")
         rr = QGridLayout(result)
         self.result_labels = {}
+        self.session_labels = {}
+        self.register_result_buttons = {}
         for row, ch in enumerate(("CH1", "CH2")):
+            channel = row + 1
             self.result_labels[ch] = QLabel(f"{ch} Result: no completed measurement")
             rr.addWidget(self.result_labels[ch], row, 0, 1, 2)
-        self.register_result_button = QPushButton("REGISTER RESULT TO DATABASE")
-        self.register_result_button.setObjectName("battery_register_result")
-        self.register_result_button.setEnabled(False)
-        self.register_result_button.clicked.connect(self.register_results)
-        rr.addWidget(self.register_result_button, 2, 0, 1, 2)
+            self.session_labels[ch] = QLabel(f"{ch} Session: Not registered")
+            rr.addWidget(self.session_labels[ch], row, 2)
+            button = QPushButton(f"REGISTER {ch} RESULT")
+            button.setObjectName(f"battery_ch{channel}_register_result")
+            button.setEnabled(False)
+            button.clicked.connect(lambda checked=False, selected=channel: self.register_results(selected))
+            self.register_result_buttons[channel] = button
+            rr.addWidget(button, row, 3)
+        # Compatibility alias for code that only queried the old shared control.
+        # It is deliberately not a combined registration action.
+        self.ch1_register_result_button = self.register_result_buttons[1]
+        self.ch2_register_result_button = self.register_result_buttons[2]
+        self.register_result_button = None
         self.retry_raw_log_button = QPushButton("RETRY LOCAL RAWLOG SAVE")
         self.retry_raw_log_button.setObjectName("battery_retry_rawlog")
         self.retry_raw_log_button.setEnabled(False)
         self.retry_raw_log_button.clicked.connect(self.retry_anonymous_raw_log_saves)
-        rr.addWidget(self.retry_raw_log_button, 3, 0, 1, 2)
+        rr.addWidget(self.retry_raw_log_button, 2, 0, 1, 4)
         op.addWidget(result)
         op.addWidget(QLabel("正常終了(COMPLETE)した測定だけを、確認後に手動登録します。STOP/ERROR/CANCELはDB登録しません。"))
         self.operation_scroll_area = QScrollArea()
@@ -310,16 +322,18 @@ class BatteryTab(QWidget):
         self._update_register_button()
 
     def _update_register_button(self):
-        self.register_result_button.setEnabled(
-            self.database_available
-            and any(
-                not self._is_anonymous_measurement(ch)
+        # Keep the historical method name for existing callers, but update
+        # each channel's action independently.
+        for ch in (1, 2):
+            eligible = (
+                self.database_available
+                and not self._is_anonymous_measurement(ch)
                 and self.measurement_instance_id[ch] is not None
                 and self.completed[ch]
-                and self.samples[ch]
-                for ch in (1, 2)
+                and bool(self.samples[ch])
+                and self.registered_session_ids[ch] is None
             )
-        )
+            self.register_result_buttons[ch].setEnabled(bool(eligible))
 
     def _finalize_anonymous_raw_log(self, channel, terminal_status):
         if not self._is_anonymous_measurement(channel) or not self._capture_active[channel]:
@@ -458,6 +472,8 @@ class BatteryTab(QWidget):
             self.session_started[ch] = now
             self.samples[ch] = []
             self.completed[ch] = False
+            self.registered_session_ids[ch] = None
+            self.session_labels[f"CH{ch}"].setText(f"CH{ch} Session: Not registered")
             self.measurement_anonymous[ch] = self._is_anonymous_channel(ch)
             self.measurement_instance_id[ch] = (
                 None if self.measurement_anonymous[ch] else self._instance_combo(ch).currentData()
@@ -832,72 +848,91 @@ class BatteryTab(QWidget):
         marks = ",".join("?" for _ in data)
         db.execute(f"INSERT INTO {table}({names}) VALUES({marks})", tuple(data.values()))
 
-    def register_results(self):
+    def register_results(self, channel=None):
+        # A channel is mandatory: there is intentionally no combined CH1+CH2
+        # registration path from the Main UI.
+        if channel not in (1, 2):
+            QMessageBox.warning(self, "Battery Result", "CH1またはCH2を個別に選択して登録してください。")
+            return
+        ch = int(channel)
         if not self.database_available or not self.db_path:
             QMessageBox.information(self, "Database Unavailable", "The original local RawLog is retained; database registration is unavailable.")
             return
-        completed = []
-        for ch in (1, 2):
-            if not self.completed[ch]:
-                continue
-            iid = self.measurement_instance_id[ch]
-            samples = self.samples[ch]
-            if not self._is_anonymous_measurement(ch) and samples and iid is not None:
-                if any(s.voltage == 0.0 or s.current == 0.0 for s in samples):
-                    QMessageBox.warning(self, "Battery Result", f"CH{ch}: selected-channel zero is UNKNOWN; registration rejected.")
-                    return
-                completed.append((ch, iid, self._stats(samples)))
-        if not completed:
-            QMessageBox.warning(self, "Battery Result", "正常終了(COMPLETE)した測定がありません。")
+        iid = self.measurement_instance_id[ch]
+        samples = self.samples[ch]
+        if (
+            not self.completed[ch]
+            or self._is_anonymous_measurement(ch)
+            or not samples
+            or iid is None
+            or self.registered_session_ids[ch] is not None
+        ):
+            QMessageBox.warning(self, "Battery Result", f"CH{ch}: COMPLETEかつ未登録の割当済み測定だけ登録できます。")
             return
-        if QMessageBox.question(self, "Battery Result", "COMPLETEした放電結果を確認しました。データベースへ登録しますか?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        if any(s.voltage == 0.0 or s.current == 0.0 for s in samples):
+            QMessageBox.warning(self, "Battery Result", f"CH{ch}: selected-channel zero is UNKNOWN; registration rejected.")
             return
+        if QMessageBox.question(
+            self, f"CH{ch} Battery Result",
+            f"CH{ch}のCOMPLETE結果（{len(samples)} samples）をデータベースへ登録しますか?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        ) != QMessageBox.Yes:
+            return
+        sid = None
         try:
+            stats = self._stats(samples)
+            n, av, ai, ap, mi, mp, dur, cap, energy = stats
             with self._db() as db:
-                # This legacy FK correction is explicit at operator registration, never startup.
+                # Preserve the existing explicit registration-time compatibility check.
                 ensure_battery_session_schema(db)
                 session_columns = self._table_columns(db, "measurement_session")
                 measurement_columns = self._table_columns(db, "measurement")
                 if "scope_key" not in session_columns or "scope_key" not in measurement_columns:
-                    QMessageBox.warning(self, "Battery Result",
-                        "Scope Key schema migration is required. DB registration is blocked until both Session and Measurement can persist CH identity.")
-                    return
-                for ch, iid, stats in completed:
-                    n, av, ai, ap, mi, mp, dur, cap, energy = stats
-                    sid = int(uuid.uuid4().int % 2147483647)
-                    start = self.session_started[ch] or datetime.now().isoformat(timespec="seconds")
-                    end = datetime.now().isoformat(timespec="seconds")
-                    scope_key = f"BATTERY:CH{ch}"
-                    self._insert_available(db, "measurement_session", {
-                        "session_id": sid, "instance_id": None, "battery_instance_id": iid,
-                        "scope_key": scope_key, "device_type": "EVALUATION",
-                        "device_model": "BATTERY_5A", "firmware_version": "UNKNOWN",
-                        "start_datetime": start, "end_datetime": end, "operator": "USER",
-                        "result": "COMPLETE", "notes": "Integrated Battery UI; manual result registration"
+                    raise sqlite3.OperationalError(
+                        "Scope Key migration is required for Session and Measurement."
+                    )
+                sid = int(uuid.uuid4().int % 2147483647)
+                start = self.session_started[ch] or datetime.now().isoformat(timespec="seconds")
+                end = datetime.now().isoformat(timespec="seconds")
+                scope_key = f"BATTERY:CH{ch}"
+                self._insert_available(db, "measurement_session", {
+                    "session_id": sid, "instance_id": None, "battery_instance_id": iid,
+                    "scope_key": scope_key, "device_type": "EVALUATION",
+                    "device_model": "BATTERY_5A", "firmware_version": "UNKNOWN",
+                    "start_datetime": start, "end_datetime": end, "operator": "USER",
+                    "result": "COMPLETE", "notes": "Integrated Battery UI; per-channel manual result registration"
+                })
+                for sample in samples:
+                    self._insert_available(db, "measurement", {
+                        "session_id": sid, "record_type": "BATTERY_5A", "device_model": "BATTERY_5A",
+                        "instance_id": iid, "scope_key": scope_key, "elapsed_time": sample.elapsed_sec,
+                        f"voltage{ch}": sample.voltage, f"current{ch}": sample.current,
+                        "pwm": sample.pwm, "state": sample.state, "power": sample.voltage * sample.current
                     })
-                    for sample in self.samples[ch]:
-                        self._insert_available(db, "measurement", {
-                            "session_id": sid, "record_type": "BATTERY_5A", "device_model": "BATTERY_5A",
-                            "instance_id": iid, "scope_key": scope_key, "elapsed_time": sample.elapsed_sec,
-                            f"voltage{ch}": sample.voltage, f"current{ch}": sample.current,
-                            "pwm": sample.pwm, "state": sample.state, "power": sample.voltage * sample.current
-                        })
-                    self._insert_available(db, "battery_benchmark_result", {
-                        "session_id": sid, "instance_id": iid, "analysis_version": "battery-benchmark-v2",
-                        "measurement_count": n, "avg_voltage": av, "avg_current": ai, "avg_power": ap,
-                        "max_current": mi, "max_power": mp, "discharge_time_s": dur,
-                        "capacity_mah": cap, "energy_wh": energy
-                    })
+                self._insert_available(db, "battery_benchmark_result", {
+                    "session_id": sid, "instance_id": iid, "analysis_version": "battery-benchmark-v2",
+                    "measurement_count": n, "avg_voltage": av, "avg_current": ai, "avg_power": ap,
+                    "max_current": mi, "max_power": mp, "discharge_time_s": dur,
+                    "capacity_mah": cap, "energy_wh": energy
+                })
                 db.commit()
-            QMessageBox.information(self, "Battery Result", "COMPLETEしたMeasurementとBenchmark Resultを登録しました。")
-            for ch, _, _ in completed:
-                self.completed[ch] = False
-                self.measurement_instance_id[ch] = None
-                self.measurement_anonymous[ch] = False
-                self.result_labels[f"CH{ch}"].setText(f"CH{ch} Result: REGISTERED")
-            self._update_register_button()
+            # Publish the Session ID only after the DB context committed successfully.
+            self.registered_session_ids[ch] = str(sid)
+            self.session_labels[f"CH{ch}"].setText(f"CH{ch} Session: {sid}")
+            self.result_labels[f"CH{ch}"].setText(
+                f"CH{ch} Result: REGISTERED / {n} samples"
+            )
+            QMessageBox.information(
+                self, f"CH{ch} Battery Result",
+                f"CH{ch} Measurement / Benchmark Result registered. Session ID: {sid}"
+            )
         except (sqlite3.Error, ValueError) as exc:
-            QMessageBox.critical(self, "Battery Result", f"登録できません。\\n{exc}")
+            # The ID remains unpublished on any failure/rollback.
+            self.registered_session_ids[ch] = None
+            self.session_labels[f"CH{ch}"].setText(f"CH{ch} Session: Not registered")
+            QMessageBox.critical(self, f"CH{ch} Battery Result", f"登録できません。\\n{exc}")
+        finally:
+            self._update_register_button()
 
     def open_database(self):
         if not self.database_available or not self.db_path:
