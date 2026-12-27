@@ -70,12 +70,12 @@ def test_worker_interruption_preserves_completed_channel_status(
         tab.handle_worker_interruption("simulated serial interruption")
 
         assert tab.latest_status[1] == "COMPLETE"
-        assert tab.status_labels["CH1"].text() == "CH1: COMPLETE"
+        assert tab.status_labels["CH1"].text() == "CH1 / Complete"
         assert "COMPLETE" in tab.result_labels["CH1"].text()
         assert tab.completed[1] is True
 
         assert tab.latest_status[2] == "ERROR"
-        assert tab.status_labels["CH2"].text() == "CH2: SERIAL INTERRUPTED"
+        assert tab.status_labels["CH2"].text() == "CH2 / Serial Interrupted"
         assert "SERIAL INTERRUPTED" in tab.result_labels["CH2"].text()
         assert tab.completed[2] is False
         assert tab.status_labels["ALL"].text() == (
@@ -97,7 +97,7 @@ def test_worker_start_rejection_restores_channel_state(tmp_path, monkeypatch):
         assert bridge.calls == [("START", 1)]
         assert tab._pending_start_targets is None
         assert tab.latest_status[1] == "ERROR"
-        assert tab.status_labels["CH1"].text() == "CH1: ERROR"
+        assert tab.status_labels["CH1"].text() == "CH1 / Error"
         assert tab.measurement_anonymous[1] is False
         assert tab.measurement_instance_id[1] is None
         assert tab.ch1_instance.isEnabled()
@@ -123,7 +123,7 @@ def test_worker_stop_immediate_rejection_restores_previous_status(
         assert tab._pending_stop_targets is None
         assert tab._pending_stop_previous_status is None
         assert tab.latest_status[1] == "RUN"
-        assert tab.status_labels["CH1"].text() == "CH1: RUN"
+        assert tab.status_labels["CH1"].text() == "CH1 / Run"
         assert tab.status_labels["ALL"].text() == "ALL: RUN / IDLE"
         assert tab.ch1_stop.isEnabled()
     finally:
@@ -153,7 +153,7 @@ def test_worker_stop_async_failure_restores_previous_status(
         assert tab._pending_stop_targets is None
         assert tab._pending_stop_previous_status is None
         assert tab.latest_status[1] == "RUN"
-        assert tab.status_labels["CH1"].text() == "CH1: RUN"
+        assert tab.status_labels["CH1"].text() == "CH1 / Run"
         assert tab.status_labels["ALL"].text() == "ALL: RUN / IDLE"
         assert tab.ch1_stop.isEnabled()
     finally:

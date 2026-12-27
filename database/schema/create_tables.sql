@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS measurement_session (
 
     schema_version TEXT,
 
-    firmware_version TEXT
+    firmware_version TEXT,
+    scope_key TEXT
 );
 
 -- =====================================================
@@ -57,6 +58,8 @@ CREATE TABLE IF NOT EXISTS measurement (
 
     current1 REAL,
     current2 REAL,
+
+    scope_key TEXT,
 
     voltage1 REAL,
     voltage2 REAL,

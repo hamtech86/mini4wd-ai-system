@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import csv
 import io
 from raw_log_v2.transport_observation_store import TransportObservationWriter
+from raw_log_v2.async_transport_observation_writer import AsyncTransportObservationWriter
 try:
     import serial
 except ImportError:
@@ -47,6 +48,14 @@ class BatterySerial:
             or self._serial_close_pending
         )
 
+    def observation_metrics(self):
+        """Return the current G2 writer metrics, or None when no stream is open."""
+        writer = self._observation_writer
+        if writer is None:
+            return None
+        snapshot = getattr(writer, "metrics_snapshot", None)
+        return snapshot() if callable(snapshot) else None
+
     def set_transport_observation_store(self, store):
         """Inject an already-validated G2 store before opening the serial port."""
         if self.connected:
@@ -78,8 +87,8 @@ class BatterySerial:
             if self.transport_observation_store is not None:
                 # Opening the writer starts a new stream for this serial-reader
                 # lifetime and persists STREAM_OPENED into the existing G2 store.
-                self._observation_writer = TransportObservationWriter(
-                    self.transport_observation_store
+                self._observation_writer = AsyncTransportObservationWriter(
+                    TransportObservationWriter(self.transport_observation_store)
                 )
             self.connected = True
             self._observation_pending = False
@@ -205,8 +214,9 @@ class BatterySerial:
                     # parser normalization. Empty reads are valid observations.
                     self._observation_writer.record_bytes(raw)
                 except Exception as exc:
-                    self._observation_pending = True
-                    self.last_error = f"G2 observation write pending: {type(exc).__name__}: {exc}"
+                    # Bytes have already been consumed from serial. Latch interruption;
+                    # adapter close emits explicit GAP on queue overflow.
+                    self._mark_interrupted(exc)
                     return lines
             # Preserve the legacy decoded-line interface for the UI and
             # Anonymous RawLog. The original bytes are independently stored.

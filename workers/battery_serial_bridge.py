@@ -17,9 +17,11 @@ class BatterySerialBridge(QObject):
     state_changed = pyqtSignal(str)
     connected_changed = pyqtSignal(bool)
     lines_received = pyqtSignal(list)
+    batch_read_at = pyqtSignal(object)
     command_result = pyqtSignal(str, int, bool, str)
     disconnect_result = pyqtSignal(bool, str)
     worker_error = pyqtSignal(str)
+    metrics_updated = pyqtSignal(object)
     thread_finished = pyqtSignal()
 
     def __init__(self, transport_observation_store=None, parent=None):
@@ -55,9 +57,11 @@ class BatterySerialBridge(QObject):
         self.worker.state_changed.connect(self.state_changed)
         self.worker.connected_changed.connect(self.connected_changed)
         self.worker.lines_received.connect(self.lines_received)
+        self.worker.batch_read_at.connect(self.batch_read_at)
         self.worker.command_result.connect(self.command_result)
         self.worker.disconnect_result.connect(self.disconnect_result)
         self.worker.worker_error.connect(self.worker_error)
+        self.worker.metrics_updated.connect(self.metrics_updated)
 
         self.worker.state_changed.connect(self._worker_state)
         self.thread.finished.connect(self.worker.deleteLater)

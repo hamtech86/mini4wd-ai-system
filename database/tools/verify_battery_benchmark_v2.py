@@ -14,8 +14,8 @@ def main(db_path=None):
             return 2
         checked = 0
         for result_id, session_id, stored_start, stored_end, stored_drop in rows:
-            first = db.execute("SELECT COALESCE(voltage1, voltage2) FROM measurement WHERE session_id=? AND COALESCE(voltage1, voltage2) IS NOT NULL ORDER BY elapsed_time ASC, id ASC LIMIT 1", (session_id,)).fetchone()
-            last = db.execute("SELECT COALESCE(voltage1, voltage2) FROM measurement WHERE session_id=? AND COALESCE(voltage1, voltage2) IS NOT NULL ORDER BY elapsed_time DESC, id DESC LIMIT 1", (session_id,)).fetchone()
+            first = db.execute("SELECT CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END FROM measurement m JOIN measurement_session s ON s.session_id=m.session_id WHERE m.session_id=? AND CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END IS NOT NULL ORDER BY m.elapsed_time ASC, m.id ASC LIMIT 1", (session_id,)).fetchone()
+            last = db.execute("SELECT CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END FROM measurement m JOIN measurement_session s ON s.session_id=m.session_id WHERE m.session_id=? AND CASE s.scope_key WHEN 'BATTERY:CH1' THEN m.voltage1 WHEN 'BATTERY:CH2' THEN m.voltage2 END IS NOT NULL ORDER BY elapsed_time DESC, m.id DESC LIMIT 1", (session_id,)).fetchone()
             if first is None or last is None:
                 print(f"result_id={result_id} session_id={session_id}: NO_RAW_MEASUREMENT")
                 continue

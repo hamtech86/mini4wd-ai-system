@@ -5,6 +5,8 @@ worker's Qt thread. The GUI receives signals and acknowledges each batch
 before the worker resumes polling.
 """
 
+import time
+
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 
 from battery_system.serial import BatterySerial
@@ -14,9 +16,11 @@ class BatterySerialWorker(QObject):
     state_changed = pyqtSignal(str)
     connected_changed = pyqtSignal(bool)
     lines_received = pyqtSignal(list)
+    batch_read_at = pyqtSignal(object)
     command_result = pyqtSignal(str, int, bool, str)
     disconnect_result = pyqtSignal(bool, str)
     worker_error = pyqtSignal(str)
+    metrics_updated = pyqtSignal(object)
 
     def __init__(
         self,
@@ -47,6 +51,7 @@ class BatterySerialWorker(QObject):
         self._batch_processing_failed = False
         self._disconnecting = False
         self._disconnect_requested = False
+        self._last_metrics_emit = 0.0
 
     @pyqtSlot()
     def initialize(self):
@@ -329,8 +334,31 @@ class BatterySerialWorker(QObject):
         self.state_changed.emit("INTERRUPTED")
         self.worker_error.emit(str(message))
 
+    def _emit_observation_metrics(self):
+        if not self._connected or self._transport is None:
+            return
+        getter = getattr(self._transport, "observation_metrics", None)
+        if not callable(getter):
+            return
+        try:
+            snapshot = getter()
+            if snapshot is not None:
+                self.metrics_updated.emit(snapshot)
+        except Exception as exc:
+            self.worker_error.emit(
+                f"G2 writer metrics snapshot failed: {type(exc).__name__}: {exc}"
+            )
+        self._last_metrics_emit = time.monotonic()
+
     @pyqtSlot()
     def _poll(self):
+        if (
+            self._connected
+            and self._transport is not None
+            and time.monotonic() - self._last_metrics_emit >= 5.0
+        ):
+            self._emit_observation_metrics()
+
         if (
             self._stopping
             or not self._connected
@@ -347,11 +375,20 @@ class BatterySerialWorker(QObject):
             )
 
             if lines:
+                # Timestamp immediately after the serial read returns. This is
+                # the receive-side origin for receive-to-LiveData timing; G2
+                # persistence is asynchronous and must not be conflated with
+                # GUI processing time.
+                received_at_ns = time.monotonic_ns()
                 # Stop polling until GUI finishes processing this batch.
                 self._batch_pending = True
+                self.batch_read_at.emit(received_at_ns)
                 self.lines_received.emit(list(lines))
 
             if getattr(self._transport, "interrupted", False):
+                # Capture the final counters immediately; the periodic timer
+                # is stopped below once interruption is latched.
+                self._emit_observation_metrics()
                 self._interrupted_latched = True
                 if self._timer is not None:
                     self._timer.stop()
@@ -367,6 +404,7 @@ class BatterySerialWorker(QObject):
                     self._emit_interruption(detail)
 
         except Exception as exc:
+            self._emit_observation_metrics()
             self._interrupted_latched = True
             if self._timer is not None:
                 self._timer.stop()

@@ -1,4 +1,5 @@
 import os
+import time
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -128,6 +129,27 @@ def test_worker_reads_bounded_batch_and_waits_for_ack():
 
     assert fake.read_limits == [2, 2]
     assert len(batches) == 2
+
+
+def test_worker_emits_receive_timestamp_before_gui_batch():
+    worker, fake = make_worker()
+    worker.connect_serial()
+    events = []
+    worker.batch_read_at.connect(
+        lambda timestamp: events.append(("timestamp", timestamp))
+    )
+    worker.lines_received.connect(
+        lambda lines: events.append(("lines", lines))
+    )
+
+    worker._poll()
+
+    assert [event[0] for event in events] == ["timestamp", "lines"]
+    assert events[0][1] > 2**31  # monotonic_ns must not be truncated to a C++ int
+    assert events[1][1] == [
+        "DATA,1,1.30,2.00",
+        "STATUS,CH1,OK",
+    ]
 
 
 def test_worker_start_is_rejected_while_gui_batch_is_pending_but_stop_is_allowed():
@@ -915,3 +937,42 @@ def test_connect_exception_preserves_worker_failure_latches():
     finally:
         worker.disconnect_serial()
         worker.shutdown()
+
+
+
+def test_worker_emits_g2_metrics_at_low_rate_even_while_batch_ack_is_pending():
+    worker, fake = make_worker()
+    snapshot = object()
+    fake.observation_metrics = lambda: snapshot
+    worker._connected = True
+    worker._transport = fake
+    worker._batch_pending = True
+    worker._last_metrics_emit = 0.0
+    metrics = QSignalSpy(worker.metrics_updated)
+
+    worker._poll()
+
+    assert len(metrics) == 1
+    assert metrics[0][0] is snapshot
+
+    # A second poll in the same five-second window must not flood the GUI log.
+    worker._poll()
+    assert len(metrics) == 1
+
+
+
+def test_worker_emits_final_metrics_when_transport_interrupts():
+    worker, fake = make_worker()
+    snapshot = object()
+    fake.observation_metrics = lambda: snapshot
+    fake.interrupted = True
+    worker._connected = True
+    worker._transport = fake
+    worker._last_metrics_emit = time.monotonic()
+    metrics = QSignalSpy(worker.metrics_updated)
+
+    worker._poll()
+
+    assert len(metrics) == 1
+    assert metrics[0][0] is snapshot
+    assert worker._interrupted_latched is True
