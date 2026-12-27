@@ -87,18 +87,22 @@ class BatteryTab(QWidget):
         operation = QWidget()
         op = QVBoxLayout(operation)
 
-        status = QGroupBox("STATUS")
-        sg = QGridLayout(status)
-        self.status_labels = {}
-        for col, ch in enumerate(("ALL", "CH1", "CH2")):
-            self.status_labels[ch] = QLabel(f"{ch}: IDLE")
-            sg.addWidget(self.status_labels[ch], 0, col)
-        op.addWidget(status)
+        # Per-channel status is placed directly above its START / STOP controls.
+        # ALL is an operation scope (simultaneous CH1 + CH2), never a status.
+        self.status_labels = {
+            "CH1": QLabel("CH1 / Idle"),
+            "CH2": QLabel("CH2 / Idle"),
+            # Hidden compatibility/diagnostic label; not part of the operator UI.
+            "ALL": QLabel("ALL: IDLE"),
+        }
 
         controls = QGroupBox("5A DISCHARGE")
         cr = QGridLayout(controls)
-        for col, name in enumerate(("ALL", "CH1", "CH2")):
-            cr.addWidget(QLabel(name), 0, col)
+        self.all_action_label = QLabel("ALL (CH1 + CH2)")
+        self.all_action_label.setObjectName("battery_all_action_label")
+        cr.addWidget(self.all_action_label, 0, 0)
+        cr.addWidget(self.status_labels["CH1"], 0, 1)
+        cr.addWidget(self.status_labels["CH2"], 0, 2)
         self.all_start = QPushButton("START")
         self.all_start.setObjectName("battery_all_start")
         self.ch1_start = QPushButton("START")
@@ -313,7 +317,7 @@ class BatteryTab(QWidget):
     def _status(self, ch, value):
         value = str(value).strip().upper()
         self.latest_status[ch] = value
-        self.status_labels[f"CH{ch}"].setText(f"CH{ch}: {value}")
+        self.status_labels[f"CH{ch}"].setText(f"CH{ch} / {value.title()}")
         self.status_labels["ALL"].setText(f"ALL: {self.latest_status[1]} / {self.latest_status[2]}")
         if value == "COMPLETE":
             self.completed[ch] = True
@@ -563,7 +567,7 @@ class BatteryTab(QWidget):
                 for ch in (1, 2):
                     self.latest_status[ch] = "ERROR"
                     self.status_labels[f"CH{ch}"].setText(
-                        f"CH{ch}: SERIAL INTERRUPTED"
+                        f"CH{ch} / Serial Interrupted"
                     )
                     self.result_labels[f"CH{ch}"].setText(
                         f"CH{ch} Result: SERIAL INTERRUPTED / DB登録不可"
@@ -609,7 +613,7 @@ class BatteryTab(QWidget):
             for ch in (1, 2):
                 self.latest_status[ch] = "ERROR"
                 self.status_labels[f"CH{ch}"].setText(
-                    f"CH{ch}: GUI PROCESSING FAILED"
+                    f"CH{ch} / GUI Processing Failed"
                 )
                 self.result_labels[f"CH{ch}"].setText(
                     f"CH{ch} Result: GUI PROCESSING FAILED / DB登録不可"
@@ -766,7 +770,7 @@ class BatteryTab(QWidget):
                     previous = previous_status.get(ch, "ERROR")
                     self.latest_status[ch] = previous
                     self.status_labels[f"CH{ch}"].setText(
-                        f"CH{ch}: {previous}"
+                        f"CH{ch} / {previous.title()}"
                     )
                 self.status_labels["ALL"].setText(
                     f"ALL: {self.latest_status[1]} / {self.latest_status[2]}"
