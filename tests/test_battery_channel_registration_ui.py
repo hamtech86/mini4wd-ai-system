@@ -142,6 +142,23 @@ def read_db(path):
     return sessions, measurements, benchmarks
 
 
+def test_channel_status_is_compact_and_attached_to_its_controls(app, tmp_path):
+    tab = battery_tab_ui.BatteryTab(
+        transport=SimpleNamespace(connected=False),
+        database_available=False,
+        raw_log_library=object(),
+    )
+    try:
+        assert tab.status_labels["CH1"].text() == "CH1 / Idle"
+        assert tab.status_labels["CH2"].text() == "CH2 / Idle"
+        assert tab.status_labels["CH1"].parentWidget() is tab.all_action_label.parentWidget()
+        assert tab.status_labels["CH2"].parentWidget() is tab.all_action_label.parentWidget()
+        assert tab.all_action_label.text() == "ALL (CH1 + CH2)"
+        assert not tab.status_labels["ALL"].isVisible()
+    finally:
+        tab.close()
+
+
 def test_main_ui_exposes_independent_channel_registration_actions(app, tmp_path):
     path = tmp_path / "battery.sqlite"
     create_registration_db(path)
