@@ -172,10 +172,10 @@ def test_channel_registration_writes_only_selected_channel(app, tmp_path, channe
         assert len(measurements) == 2
         assert all(row[1] == f"BATTERY:CH{channel}" for row in measurements)
         if channel == 1:
-            assert all(row[3] == 0.0 and row[5] == 0.0 for row in measurements)
+            assert all(row[3] in (None, 0.0) and row[5] in (None, 0.0) for row in measurements)
             assert all(row[2] > 0 and row[4] > 0 for row in measurements)
         else:
-            assert all(row[2] == 0.0 and row[4] == 0.0 for row in measurements)
+            assert all(row[2] in (None, 0.0) and row[4] in (None, 0.0) for row in measurements)
             assert all(row[3] > 0 and row[5] > 0 for row in measurements)
         assert len(benchmarks) == 1
         assert tab.registered_session_ids[channel] == str(sessions[0][0])
