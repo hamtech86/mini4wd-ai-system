@@ -804,7 +804,7 @@ class BatteryTab(QWidget):
             if not is_terminal:
                 self.latest_status[ch] = "ERROR"
                 self.status_labels[f"CH{ch}"].setText(
-                    f"CH{ch}: SERIAL INTERRUPTED"
+                    f"CH{ch} / Serial Interrupted"
                 )
                 self.result_labels[f"CH{ch}"].setText(
                     f"CH{ch} Result: SERIAL INTERRUPTED / DB登録不可"
